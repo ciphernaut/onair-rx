@@ -645,9 +645,14 @@ sample of the block it was drained after) stands to the frame on the air.
 - **stderr:** diagnostics, one line each. An unknown mode exits 2 with `onair-rx: no mode <m>`; a port that
   cannot be opened, or a failed read of stdin (`onair-rx: stdin: <reason>`), exits 1.
 - **EOF** on stdin: what was decoded is written (the queued records to a connected client), then exit 0.
-  Only `wisun` flushes its receiver at the end of input (a bus row's `flushAtEnd`, below, is for one that holds frames
-  until told); with another mode a decode a receiver still holds when stdin closes is not written, and a short
-  replay (ZetaSDR's `capture_decode`) can lose its last message this way. A polled mode polls once more at EOF, so
+  A bus mode gives its receiver what it holds before it exits, so a short replay (ZetaSDR's `capture_decode`) loses
+  nothing. `wisun` is flushed (its receiver's `flush()`; a bus row's `flushAtEnd`, below). The other bus modes
+  (`pocsag`, `flex`, `acars`, `aprs`, `ais`, `vdl2`, `hfdl`, `rs41`, `dfm`, `m20`, `ble`, `lorawan`, `zigbee`, `thread`,
+  `zwave` and `wifi`) have no receiver that can be flushed (`SondeReceiver::flush()` only waits for a worker thread these
+  runs do not use), so they are padded: a second of zeros after the input (a row's `padSec`; `wifi`'s 0.25 s, its input
+  being wide), at most 3 s of the time it takes, which ends a frame or message the receiver finishes on the quiet after
+  it. A decode with its signal cut off in the middle is not completed. `adsb` decodes a frame as it ends and holds
+  nothing. A polled mode polls once more at EOF, so
   what its receiver's snapshot has by then is written; `tetra`, `gsmr` and `lte` first complete their last partial stretch
   with zeros and decode it, within 3 s, which must stay under ZetaSDR's 5 s grace for a handler to exit after its input
   closes (`EXIT_GRACE`, `crates/zeta-ext/src/proc.rs`; LTE's search loses a tail of much under a block, `lte` above);
@@ -800,7 +805,8 @@ followed by `+patched` (`onair-rx --version`: `OnAir a63c3a8+patched`).
   run's options and the feed `open` made: Z-Wave's lines need to know where the input is (its packets carry no channel),
   Wi-SUN's need the receiver's frame log, which they reach through its feed (a `WisunFeed`, `std::function::target`).
   A row with `flushAtEnd` has its feed called once more at the end of input with no samples (which its feed takes as
-  "flush"), and what that gives is drained at the last block's first sample. Another receiver on the bus is one more row.
+  "flush"), and what that gives is drained at the last block's first sample. Any other bus row has `padSec` seconds of
+  zeros fed to its receiver at the end of input instead (default 1), drained the same way. Another receiver on the bus is one more row.
 - `src/frames.cpp`: the `packetLines` of `zigbee`, `thread`, `zwave`, `wifi` and `wisun` (declared in `src/frames.h`), each
   turning a hub packet into the members of a line with OnAir's own parser (`zigbee::parse`, `thread::analyse`,
   `zwave::parse`, `wifi::parseFrame`, `wisun::parse`), and Z-Wave's region choice.

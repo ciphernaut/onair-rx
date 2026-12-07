@@ -35,6 +35,9 @@ struct BusMode {
     // the receiver holds frames until told the input has ended: runBus then calls its feed once with (nullptr, 0), which the
     // mode's feed takes as "flush", and drains the events and packets one more time
     bool flushAtEnd = false;
+    // a receiver without a flush is given this many seconds of zeros at the end of input, so that it finishes what it holds
+    // (a frame or message it ends only on the quiet after it)
+    double padSec = 1.0;
 };
 
 extern const BusMode kBusModes[];

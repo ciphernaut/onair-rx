@@ -441,4 +441,48 @@ for r, w in zip(recs, want):
     assert r[ihl + 8:] == w, f"payload {r[ihl + 8:]!r}, want {w!r}"
 print(f"ok: pcap link type 101, {len(recs)} records, each a line's sentence in IPv4 + UDP to port 10110")
 EOF
+# --- the end of input: a receiver with no flush of its own is given a second of zeros, so a replay cut where the message ends
+# gives every line the whole input gives. cut_end <mode> <rate> <onair-rx args...>: the scene with its quiet either side, then the
+# same input cut at the end of the message (the generator says where), the lines the same but for t_sample, the run within 5 s
+cut_end() {
+  local m=$1 rate=$2 end n t0 t1 st=0
+  shift 2
+  gen "cut-$m" --mode "$m" --rate "$rate" "$@"
+  end=$(sed -n 's/.*from [0-9.]* s to \([0-9.]*\) s.*/\1/p' "$d/cut-$m.gen" | head -n 1)
+  [ -n "$end" ] || fail "$m: the generator did not say where the message ends"
+  n=$(python3 -I -c 'import sys; print(round(float(sys.argv[1]) * float(sys.argv[2])) * 8)' "$end" "$rate")
+  rx "cut-$m" --mode "$m" --rate "$rate" "$@"
+  head -c "$n" "$d/cut-$m.iq" >"$d/cut-$m-end.iq"
+  t0=$(date +%s.%N)
+  "$bin" --format cf32 --mode "$m" --rate "$rate" "$@" <"$d/cut-$m-end.iq" >"$d/cut-$m-end.jsonl" 2>"$d/cut-$m-end.err" || st=$?
+  t1=$(date +%s.%N)
+  [ "$st" = 0 ] || fail "$m cut at the message's end: exit $st: $(tail -n 3 "$d/cut-$m-end.err")"
+  python3 -I - "$m" "$d/cut-$m.jsonl" "$d/cut-$m-end.jsonl" "$t0" "$t1" <<'EOF2'
+import json, sys
+m, full, cut, t0, t1 = sys.argv[1:]
+def members(p):
+    return [{k: v for k, v in json.loads(l).items() if k != "t_sample"} for l in open(p, "rb")]
+a, b = members(full), members(cut)
+assert a, f"{m}: the whole input gave no line"
+assert len(a) == len(b), f"{m}: the whole input gives {len(a)} lines, the input cut at the message's end {len(b)}"
+def same(x, y):   # a level the receiver measures moves in its last digits with the noise after the message
+    if isinstance(x, float) or isinstance(y, float):
+        return isinstance(x, (int, float)) and isinstance(y, (int, float)) and abs(x - y) < 0.01
+    return x == y
+for i, (x, y) in enumerate(zip(a, b)):
+    assert x.keys() == y.keys() and all(same(x[k], y[k]) for k in x), f"{m}: line {i + 1} differs: {x} and {y}"
+took = float(t1) - float(t0)
+assert took < 5, f"{m}: the cut run took {took:.1f} s (ZetaSDR waits 5 s)"
+print(f"ok: {m}: the input cut at the message's end gives the {len(a)} line(s) of the whole input, in {took:.2f} s")
+EOF2
+}
+cut_end pocsag 1000000
+cut_end flex 1000000
+cut_end acars 1000000 --freq "$acars_hz"
+cut_end aprs 240000
+cut_end ais 250000 --freq "$ais_hz"
+cut_end vdl2 250000 --freq "$vdl2_hz"
+cut_end hfdl 24000 --freq "$hfdl_hz"
+cut_end rs41 2000000 --freq "$sonde_hz"
+
 echo "PASS"

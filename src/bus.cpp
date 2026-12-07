@@ -35,6 +35,7 @@
 #include "dect2/wirecap/wire.h"
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -433,10 +434,15 @@ const BusMode kBusModes[] = {
     {"zigbee", "zigbee.frame", wire::Zigbee, true, openZigbee, nullptr, plain<zigbeePackets>},
     {"thread", "thread.frame", wire::Thread, true, openThread, nullptr, plain<threadPackets>},
     {"zwave", "zwave.frame", wire::Zwave, true, openZwave, nullptr, zwavePackets},
-    {"wifi", "wifi.frame", wire::Wifi, true, openWifi, nullptr, plain<wifiPackets>},
+    {"wifi", "wifi.frame", wire::Wifi, true, openWifi, nullptr, plain<wifiPackets>, false, 0.25},
     {"wisun", "wisun.frame", wire::WiSun, true, openWisun, nullptr, wisunLines, true},
 };
 const size_t kBusModeCount = sizeof kBusModes / sizeof kBusModes[0];
+
+// The zeros a receiver without a flush is given at the end of input, a second of them unless its row says less (a wide input
+// costs the receiver the more per second), and for at most kPadWallSec of the time it takes: under ZetaSDR's 5 s grace for a
+// handler to exit after its input closes (EXIT_GRACE, crates/zeta-ext/src/proc.rs).
+constexpr double kPadWallSec = 3;
 
 int runBus(const BusMode& m, const Options& o, IqInput& in, Output& out) {
     Feed feed;
@@ -493,8 +499,22 @@ int runBus(const BusMode& m, const Options& o, IqInput& in, Output& out) {
         feed(iq.data(), n);
         drain(first);
     }
-    if (m.flushAtEnd) {   // what the receiver still holds, at the last block's first sample
+    // What the receiver still holds when the input ends, at the last block's first sample. A receiver with a flush (flushAtEnd:
+    // Wi-SUN's) is flushed. The others have none, and finish a frame or a message only on the quiet after it (a carrier dropping,
+    // an idle codeword, the next block's silence), so a replay cut at the message's end would lose it: they are given the row's padSec of
+    // zeros, as the polled modes complete their last stretch. (SondeReceiver::flush() only waits for its worker thread, which
+    // these runs do not use.)
+    if (m.flushAtEnd) {
         feed(nullptr, 0);
+        drain(first);
+    } else if (in.samples() > 0) {   // no input, nothing held
+        static const std::vector<cf32> zeros(1 << 14);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::llround(kPadWallSec * 1000));
+        for (size_t pad = (size_t)std::llround(m.padSec * o.rate); pad > 0 && std::chrono::steady_clock::now() < until;) {
+            const size_t k = std::min(pad, zeros.size());
+            feed(zeros.data(), k);
+            pad -= k;
+        }
         drain(first);
     }
     automation::global().setTap({}, 0);
