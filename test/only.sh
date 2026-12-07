@@ -213,6 +213,9 @@ if check == "ble":
         assert isinstance(mac, str) and re.fullmatch(r"[0-9a-f]{12}", mac), f"line {n}: mac {mac!r}"
         assert mac in scene, f"line {n}: mac {mac} is none of the scene's devices"
         assert isinstance(o.get("rssi_db"), (int, float)), f"line {n}: rssi_db {o.get('rssi_db')!r}"
+    # the level is written to one decimal (the bus has it to about thirteen)
+    for v in re.findall(rb'"rssi_db":([^,}]*)', raw):
+        assert re.fullmatch(rb"-?[0-9]+\.[0-9]", v), f"rssi_db written as {v.decode()}, not to one decimal"
         assert o.get("name", "x") != "", f"line {n}: an empty name"
     names = {o["name"] for o in ls if o["mac"] == "c0ffee123456" and "name" in o}
     assert names & {"OnAir", "OnAir test phone"}, f"the phone c0ffee123456 is not named: {names!r}"

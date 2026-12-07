@@ -183,7 +183,7 @@ sample of the block it was drained after) stands to the frame on the air.
     address: the advertiser's, or the scanner's for a scan or connection request (an extended advertisement, which
     names none, has a packet and no line). `mac` is the address in lower-case hex without separators (OnAir's
     `C0:FF:EE:12:34:56` is `c0ffee123456`), `name` the packet's own name (absent when it has none: a device's name comes
-    in some of its packets only), `rssi_db` the packet's level in dB below full scale (not calibrated). OnAir's minimum
+    in some of its packets only), `rssi_db` the packet's level in dB below full scale (not calibrated), to one decimal (any bus event's `rssi_db` is). OnAir's minimum
     rate, 4 MHz, is its own decimation to 4 samples a bit.
   - `lorawan`: OnAir's LoRaWAN monitor on every channel of one regional plan inside the input, at the spreading factors
     the plan's data rates use, the gateways' inverted-IQ frames too, and the plan's FSK channel (EU868 868.8 MHz, AS923-1

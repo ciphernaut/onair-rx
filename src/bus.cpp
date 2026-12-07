@@ -402,11 +402,13 @@ PacketLine wisunLines(const Options&, const Feed& feed) {
 template <PacketLine (*Make)()>
 PacketLine plain(const Options&, const Feed&) { return Make(); }
 
-// a bus value as a member: whole numbers without a decimal point, a non-finite number or a null left out
+// a bus value as a member: whole numbers without a decimal point, a level (rssi_db) to one decimal, a non-finite number or a null
+// left out
 void member(Json& j, const std::string& k, const automation::Value& v) {
     switch (v.t) {
     case automation::Value::Num:
         if (!std::isfinite(v.n)) return;
+        if (k == "rssi_db") { j.num(k.c_str(), std::round(v.n * 10) / 10 + 0.0, 1); return; }   // a level: dB to a tenth
         if (v.n == std::floor(v.n) && std::fabs(v.n) < 1e15) j.num(k.c_str(), (long long)v.n);
         else { char b[32]; snprintf(b, sizeof b, "%.15g", v.n); j.raw(k.c_str(), b); }
         return;
