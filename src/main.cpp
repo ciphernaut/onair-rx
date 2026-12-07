@@ -28,7 +28,7 @@ namespace onair_rx {
 
 namespace wire = dect2::wire;
 
-static const char* kVersion = "0.5.0";
+static const char* kVersion = "0.5.1";
 
 // The modes with a run function of their own: each is one OnAir receiver. The modes read from OnAir's automation bus are
 // rows of the bus mode table (bus.cpp) instead, and the modes that poll their receiver's state rows of the polled mode table
