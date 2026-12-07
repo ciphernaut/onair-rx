@@ -129,7 +129,9 @@ public:
         if (!drop_ || last) rx_.flush();   // what was fed, decoded and delivered (its snapshot published)
         if (rx_.telemetry(tel_, seq_)) seq_ = tel_.seq;
         const char* standard = standardName(tel_.standard);
-        const bool locked = standard && tel_.lockFec;   // the error correction delivers
+        // the error correction delivers, at a symbol rate a line can carry (outside 100 kBd to 100 MBd, or not finite, the line is
+        // written not locked, with no rate)
+        const bool locked = standard && tel_.lockFec && dvbsRateUsable(tel_.symbolRate);
         // The symbol rate the timing loop follows moves by tens of ppm from poll to poll: the line has it to 1 ksym/s, and the
         // last one written is kept while the loop stays within kRateHold of it
         if (!locked) rate_ = 0;

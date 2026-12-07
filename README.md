@@ -513,7 +513,8 @@ sample of the block it was drained after) stands to the frame on the air.
     every packet straight back, so MPE (on DVB-S and DVB-S2) and ULE work **without a patch**. The line has the
     cadence of `dvbt` and `video` above (the first at first lock or 2 s, then on a change, at least every 2 s; 1.75 s
     apart on a carrier that does not change): `locked` (always: the error correction delivers, LDPC and BCH frames or
-    Viterbi and Reed-Solomon packets: OnAir's `lockFec`), and while locked `standard` (`dvbs`, `dvbs2`, or `dvbs2x` when
+    Viterbi and Reed-Solomon packets: OnAir's `lockFec`, and the timing loop's symbol rate is finite and between 100 kBd
+    and 100 MBd: outside that the line is `locked: false` with no rate), and while locked `standard` (`dvbs`, `dvbs2`, or `dvbs2x` when
     OnAir sees S2X signalling), `symbol_rate` (the timing loop's, to 1 ksym/s; the last one written is kept while the loop
     stays within 0.1 % of it, since it moves by tens of ppm from poll to poll), `modcod` (as OnAir's receiver window
     spells it: `QPSK 2/3`, with ` short` or ` medium` frames, ` pilots`, and ` VCM` when the MODCOD changes from frame to

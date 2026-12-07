@@ -105,4 +105,9 @@ std::unique_ptr<PollSession> openGsmr(const Options& o, std::string* err);
 std::unique_ptr<PollSession> openLte(const Options& o, std::string* err);
 std::unique_ptr<PollSession> openDvbs(const Options& o, std::string* err);    // poll_dvbs.cpp
 
+// The symbol rate a DVB-S line may carry: finite, 100 kBd to 100 MBd. The receiver's timing loop can report 0, a negative or a
+// non-finite rate before it settles, or when it loses the carrier; a line with such a rate is written not locked, without one
+// (here, so that onair-gen's self-test can call it).
+inline bool dvbsRateUsable(double baud) { return std::isfinite(baud) && baud >= 100e3 && baud <= 100e6; }
+
 } // namespace onair_rx

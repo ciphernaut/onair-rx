@@ -18,6 +18,7 @@
 //   onair-gen --selftest sonde-id     onair-rx's sonde id spelling (src/bus.h, sondeId) on serials as OnAir writes them
 //   onair-gen --selftest json-utf8    onair-rx's UTF-8 text writer (src/json.cpp, Json::utf8) on valid and broken UTF-8
 //   onair-gen --selftest calls        onair-rx's call keying (src/calls.h, CallLog) on snapshots made here
+//   onair-gen --selftest dvbs-rate    onair-rx's DVB-S symbol rate guard (src/poll.h, dvbsRateUsable) on rates made here
 //
 // The known messages: POCSAG address 1234567 function 3 "HELLO ZETA" at 1200 baud (alphanumeric); FLEX capcode 1234567
 // "HELLO ZETA" (alphanumeric, 1600/2); ACARS tail VH-ZET label H1 flight ZET001 ("HELLO ZETA" after the message number and
@@ -102,6 +103,7 @@
 #include "ais.h"
 #include "bus.h"
 #include "calls.h"
+#include "poll.h"
 #include "dect2/acars/acars_gen.h"
 #include "dect2/ais/ais_gen.h"
 #include "dect2/ais/ais_proto.h"
@@ -182,7 +184,7 @@ int usage() {
                     "       onair-gen --mode lte --rate HZ [--freq HZ] [--scene 0|1|2|3] > iq\n"
                     "       onair-gen --mode dvbs --rate HZ [--encap gse|mpe|ule] > iq\n"
                     "       onair-gen ... --sigmf STEM     (STEM.sigmf-data, ci16_le, and STEM.sigmf-meta instead of stdout)\n"
-                    "       onair-gen --selftest ais-join|sonde-id|json-utf8|calls\n");
+                    "       onair-gen --selftest ais-join|sonde-id|json-utf8|calls|dvbs-rate\n");
     return 2;
 }
 
@@ -968,6 +970,32 @@ int selftestSondeId() {
     return fails ? 1 : 0;
 }
 
+// --- the DVB-S symbol rate a line may carry (poll.h's dvbsRateUsable): finite, 100 kBd to 100 MBd, the ends included
+int selftestDvbsRate() {
+    int fails = 0;
+    auto check = [&fails](double baud, bool want) {
+        const bool got = onair_rx::dvbsRateUsable(baud);
+        printf("%s: %g Bd is %s", got == want ? "ok" : "FAIL", baud, got ? "usable" : "not usable");
+        if (got != want) printf(", want %s", want ? "usable" : "not usable");
+        printf("\n");
+        fails += got != want;
+    };
+    const double inf = HUGE_VAL;
+    check(std::nan(""), false);
+    check(inf, false);
+    check(-inf, false);
+    check(0, false);
+    check(-5e6, false);
+    check(99999, false);
+    check(1e5, true);
+    check(5e6, true);
+    check(27.5e6, true);
+    check(1e8, true);
+    check(100000001, false);
+    check(1e12, false);
+    return fails ? 1 : 0;
+}
+
 // --- the JSON writer's UTF-8 text (src/json.cpp, Json::utf8): valid UTF-8 as it is, the rest as Json::str writes it
 int selftestJsonUtf8() {
     int fails = 0;
@@ -1070,6 +1098,7 @@ int main(int argc, char** argv) {
         if (std::string(argv[2]) == "sonde-id") return selftestSondeId();
         if (std::string(argv[2]) == "json-utf8") return selftestJsonUtf8();
         if (std::string(argv[2]) == "calls") return selftestCalls();
+        if (std::string(argv[2]) == "dvbs-rate") return selftestDvbsRate();
         return usage();
     }
     std::string mode, text = "HELLO ZETA", info, ps = "ZETA FM ", rt = "HELLO FROM ZETASDR";

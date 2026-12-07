@@ -186,6 +186,8 @@ EOF
 # --- the voice modes: the call keying on its own, then one call of each mode sent twice (OnAir's generator, the node's check
 # values), decoded with the speech codecs as the system has them and again with them hidden
 "$gen" --selftest calls || fail "the call keying"
+# the DVB-S line's symbol rate guard on its own (a rate outside 100 kBd to 100 MBd, or not finite, makes the line not locked)
+"$gen" --selftest dvbs-rate || fail "the DVB-S symbol rate guard"
 
 # calls <tag> <rate> <the first line's members, JSON>: $d/<tag>.jsonl is exactly two calls, each a first line whose members
 # (beyond event and t_sample) are exactly the given ones with eot false, then a last line with eot true and nothing between;
