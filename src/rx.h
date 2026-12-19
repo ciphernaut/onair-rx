@@ -32,6 +32,8 @@ struct Options {
     double width = 0;              // --width HZ: the job's band, Hz (0 when not given)
     std::string plan;              // --plan NAME: lorawan's channel plan (empty: the one with most channels in the input)
     std::string region;            // --region NAME: the receiver's region table (empty: the receiver's own choice)
+    std::vector<std::string> flex;      // --flex SPEC, repeatable: sensors' added decoders, rtl_433 flex syntax
+    std::vector<unsigned> noDecoder;    // --no-decoder N, repeatable: the rtl_433 protocol numbers sensors leaves out
     bool drop = false;             // --drop: a receiver with a worker skips the input that comes while it is busy, as it does live
 };
 
@@ -135,5 +137,6 @@ struct Mode {
 };
 
 int runAdsb(const Options& o, IqInput& in, Output& out);   // the bus modes are in bus.h
+int runSensors(const Options& o, IqInput& in, Output& out);
 
 } // namespace onair_rx

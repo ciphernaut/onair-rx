@@ -28,13 +28,14 @@ namespace onair_rx {
 
 namespace wire = dect2::wire;
 
-static const char* kVersion = "0.5.1";
+static const char* kVersion = "0.6.0";
 
 // The modes with a run function of their own: each is one OnAir receiver. The modes read from OnAir's automation bus are
 // rows of the bus mode table (bus.cpp) instead, and the modes that poll their receiver's state rows of the polled mode table
 // (poll.cpp).
 static const Mode kModes[] = {
     {"adsb", wire::kChans[wire::AdsB].linktype, runAdsb},
+    {"sensors", 0, runSensors},   // no packets
 };
 
 // The options only some modes take, and the modes that take each (space separated). A mode not named refuses the option with
@@ -50,6 +51,8 @@ static const OnlySome kOnlySome[] = {
     {"ts-buffer", "dvbt", [](const Options& o) { return o.tsBuffer != 0; }},
     {"plan", "lorawan", [](const Options& o) { return !o.plan.empty(); }},
     {"region", "zwave wisun", [](const Options& o) { return !o.region.empty(); }},
+    {"flex", "sensors", [](const Options& o) { return !o.flex.empty(); }},
+    {"no-decoder", "sensors", [](const Options& o) { return !o.noDecoder.empty(); }},
     {"drop", "wisun tetra gsmr lte dvbs", [](const Options& o) { return o.drop; }},
 };
 static bool takes(const char* modes, const std::string& mode) {
@@ -100,7 +103,7 @@ using namespace onair_rx;
 
 static void usage(FILE* f) {
     fprintf(f, "usage: onair-rx --mode MODE --rate HZ [--format cf32|cs16] [--freq HZ] [--pcap-port PORT] [--bandwidth MHZ] [--ts-port PORT [--ts-buffer PACKETS]]\n"
-               "                [--width HZ] [--plan NAME] [--region NAME] [--drop] < iq\n"
+               "                [--width HZ] [--plan NAME] [--region NAME] [--drop] [--flex SPEC]... [--no-decoder N]... < iq\n"
                "       onair-rx --lua      OnAir's Wireshark Lua dissector (USER0 is Mode S)\n"
                "       onair-rx --version\n"
                "IQ on stdin, interleaved little endian; --freq is the radio frequency at 0 Hz of the input; one JSON object\n"
@@ -111,7 +114,8 @@ static void usage(FILE* f) {
                "plan, which is otherwise the one for --freq; --drop (wisun, tetra, gsmr, lte, dvbs) lets the receiver drop\n"
                "what its decoder has no time for (wisun: bursts; tetra, gsmr, lte: the input while a stretch is decoded; dvbs:\n"
                "frames), as it does live, instead of waiting for it; --width (dvbs) is the band the carrier is in, around\n"
-               "0 Hz. Modes:");
+               "0 Hz; --flex (sensors) adds a decoder in rtl_433's flex syntax, and --no-decoder (sensors) leaves out the one of\n"
+               "that rtl_433 protocol number. Modes:");
     for (const Mode& m : kModes) fprintf(f, " %s", m.name);
     for (size_t i = 0; i < kBusModeCount; i++) fprintf(f, " %s", kBusModes[i].name);
     for (size_t i = 0; i < kPollModeCount; i++) fprintf(f, " %s", kPollModes[i].name);
@@ -167,6 +171,16 @@ int main(int argc, char** argv) {
             o.region = argv[++i];
             if (o.region.empty()) { fprintf(stderr, "onair-rx: bad --region (empty)\n"); return 2; }
         }
+        else if (a == "--flex" && val) {
+            o.flex.push_back(argv[++i]);
+            if (o.flex.back().empty()) { fprintf(stderr, "onair-rx: bad --flex (empty)\n"); return 2; }
+        }
+        else if (a == "--no-decoder" && val) {
+            char* end = nullptr;
+            const long n = strtol(argv[++i], &end, 10);
+            if (!*argv[i] || *end || n < 1 || n > 65535) { fprintf(stderr, "onair-rx: bad --no-decoder %s\n", argv[i]); return 2; }
+            o.noDecoder.push_back((unsigned)n);
+        }
         else if (a == "--drop") o.drop = true;
         else if (a == "--lua") { fputs(wire::luaDissectors(), stdout); return 0; }
         else if (a == "--version") {
@@ -193,6 +207,7 @@ int main(int argc, char** argv) {
     // before any sample is read: a mode that places its channels by frequency never runs without one
     if (bus && bus->needsFreq && o.freq <= 0) { fprintf(stderr, "onair-rx: %s needs --freq HZ\n", bus->name); return 2; }
     if (polled && polled->needsFreq && o.freq <= 0) { fprintf(stderr, "onair-rx: %s needs --freq HZ\n", polled->name); return 2; }
+    if (mode && !mode->linktype && o.pcapPort) { fprintf(stderr, "onair-rx: %s has no packets (no --pcap-port)\n", mode->name); return 2; }
     if (bus && bus->chan < 0 && o.pcapPort) { fprintf(stderr, "onair-rx: %s has no packets (no --pcap-port)\n", bus->name); return 2; }
     if (o.tsBuffer && !o.tsPort) { fprintf(stderr, "onair-rx: --ts-buffer requires --ts-port\n"); return 2; }
     if (o.bandwidthMhz && o.mode != "dvbt") { fprintf(stderr, "onair-rx: %s has no --bandwidth (dvbt only)\n", o.mode.c_str()); return 2; }

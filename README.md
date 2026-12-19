@@ -15,16 +15,29 @@ attribution term (its `ADDITIONAL-TERMS.md`), which the two lines above and `ona
 
 ```
 onair-rx --mode MODE --rate HZ [--format cf32|cs16] [--freq HZ] [--pcap-port PORT] [--bandwidth MHZ]
-         [--ts-port PORT [--ts-buffer PACKETS]] [--width HZ] [--plan NAME] [--region NAME] [--drop] < iq
+         [--ts-port PORT [--ts-buffer PACKETS]] [--width HZ] [--plan NAME] [--region NAME] [--drop]
+         [--flex SPEC]... [--no-decoder N]... < iq
 onair-rx --lua > onair.lua     # OnAir's Wireshark Lua dissector (USER0 is Mode S)
 onair-rx --version
 ```
 
-Modes: `adsb`, the bus modes `pocsag`, `flex`, `acars`, `aprs`, `ais`, `vdl2`, `hfdl`, `rs41`, `dfm`, `m20`, `ble`,
+Modes: `adsb`, `sensors`, the bus modes `pocsag`, `flex`, `acars`, `aprs`, `ais`, `vdl2`, `hfdl`, `rs41`, `dfm`, `m20`, `ble`,
 `lorawan`, `zigbee`, `thread`, `zwave`, `wifi` and `wisun`, and the polled modes `rds`, `dmr`, `p25`, `m17`, `dvbt`,
 `video`, `tetra`, `gsmr`, `lte` and `dvbs` (below). `ble`, `lorawan`, `zigbee`, `thread`, `zwave`, `wifi`, `wisun`,
 `tetra`, `gsmr`, `lte` and `dvbs` are modes ZetaSDR has no decoder of its own for: their point is their packets, which
 Wireshark reads.
+
+### The sensors mode
+
+`sensors` is OnAir's Sub-GHz sensors mode: rtl_433's pulse detector and device decoders, which OnAir carries, on one band
+around 0 Hz (433.92 MHz first, also 315, 868 and 915 MHz). It needs 200 kHz at least; 250 kHz is enough for most sensors. It
+has no packets.
+
+- Each decoded message is one line with the members rtl_433 gives it (`model`, `id`, `channel`, `temperature_C`, ...), and
+  `rssi` and `snr` of the burst it came from, in dB. A `temperature_F` is written as `temperature_C`.
+- `--flex SPEC` adds a decoder in rtl_433's flex syntax, and `--no-decoder N` leaves out the one of rtl_433's protocol number
+  N. Both can be given more than once. ZetaSDR uses them to read a short tap of a 25-bit remote: rtl_433's Kerui decoder (68)
+  wants nine repeats of the code.
 
 ### The modes only OnAir decodes, at a glance
 
@@ -673,6 +686,7 @@ test/bus.sh                               # the bus modes on OnAir's own test si
 test/poll.sh                              # the polled modes on OnAir's own test signals (_build/onair-gen), the voice
                                           # modes also with mbelib and Codec 2 hidden, the status modes also on noise
                                           # (about 40 s; it prints each status run's user CPU)
+test/sensors.sh                           # the sensors mode, on signals the script makes
 test/only.sh                              # the modes only OnAir decodes (ble, lorawan, zigbee, thread, zwave, wifi,
                                           # wisun, tetra, gsmr, lte, dvbs) on OnAir's own scenes, their packets, the
                                           # options each mode refuses, noise alone (it prints each mode's user CPU),
