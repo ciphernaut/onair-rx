@@ -9,7 +9,7 @@ OnAir contributors: https://github.com/adswill/OnAir/blob/main/CONTRIBUTORS.md
 
 onair-rx is free software under the GNU General Public License, version 3 or later ([LICENSE](LICENSE)). It links
 OnAir's libraries, built with the small patches in `patches/` (see Build). OnAir is GPL-3.0-or-later with an
-attribution term (its `ADDITIONAL-TERMS.md`), which the two lines above and `onair-rx --version` carry.
+attribution term ([ADDITIONAL-TERMS.md](ADDITIONAL-TERMS.md), OnAir's file as it stands in the commit this builds against), which the two lines above and `onair-rx --version` carry.
 
 ## Use
 
