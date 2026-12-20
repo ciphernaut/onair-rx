@@ -26,14 +26,15 @@ struct Options {
     double freq = 0;               // --freq: the radio frequency at 0 Hz of the input, Hz (0 when not given)
     int bandwidthMhz = 0;          // --bandwidth: dvbt's channel width, MHz (8, 7, 6 or 5; 0 when not given: each is tried)
     int pcapPort = 0;              // 0: no pcap port
-    int tsPort = 0;
-    size_t tsBuffer = 0;  // whole packets, or two seconds at observed rate
+    int tsPort = 0;                // --ts-port: dvbt's and dvbs's transport stream on 127.0.0.1:PORT (0: none)
+    size_t tsBuffer = 0;           // --ts-buffer: its queue, whole packets (0: two seconds of input)
     // the options only some modes take (main.cpp's kOnlySome says which; another mode refuses each)
     double width = 0;              // --width HZ: the job's band, Hz (0 when not given)
     std::string plan;              // --plan NAME: lorawan's channel plan (empty: the one with most channels in the input)
     std::string region;            // --region NAME: the receiver's region table (empty: the receiver's own choice)
     std::vector<std::string> flex;      // --flex SPEC, repeatable: sensors' added decoders, rtl_433 flex syntax
     std::vector<unsigned> noDecoder;    // --no-decoder N, repeatable: the rtl_433 protocol numbers sensors leaves out
+    std::string standard;          // --standard: dvbs's search kept to one standard ("dvbs"; empty: every one)
     bool drop = false;             // --drop: a receiver with a worker skips the input that comes while it is busy, as it does live
 };
 

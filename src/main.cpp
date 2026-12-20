@@ -28,7 +28,7 @@ namespace onair_rx {
 
 namespace wire = dect2::wire;
 
-static const char* kVersion = "0.6.0";
+static const char* kVersion = "0.7.0";
 
 // The modes with a run function of their own: each is one OnAir receiver. The modes read from OnAir's automation bus are
 // rows of the bus mode table (bus.cpp) instead, and the modes that poll their receiver's state rows of the polled mode table
@@ -47,8 +47,9 @@ struct OnlySome {
 };
 static const OnlySome kOnlySome[] = {
     {"width", "dvbs dvbt", [](const Options& o) { return o.width > 0; }},
-    {"ts-port", "dvbt", [](const Options& o) { return o.tsPort != 0; }},
-    {"ts-buffer", "dvbt", [](const Options& o) { return o.tsBuffer != 0; }},
+    {"ts-port", "dvbt dvbs", [](const Options& o) { return o.tsPort != 0; }},
+    {"ts-buffer", "dvbt dvbs", [](const Options& o) { return o.tsBuffer != 0; }},
+    {"standard", "dvbs", [](const Options& o) { return !o.standard.empty(); }},
     {"plan", "lorawan", [](const Options& o) { return !o.plan.empty(); }},
     {"region", "zwave wisun", [](const Options& o) { return !o.region.empty(); }},
     {"flex", "sensors", [](const Options& o) { return !o.flex.empty(); }},
@@ -103,7 +104,7 @@ using namespace onair_rx;
 
 static void usage(FILE* f) {
     fprintf(f, "usage: onair-rx --mode MODE --rate HZ [--format cf32|cs16] [--freq HZ] [--pcap-port PORT] [--bandwidth MHZ] [--ts-port PORT [--ts-buffer PACKETS]]\n"
-               "                [--width HZ] [--plan NAME] [--region NAME] [--drop] [--flex SPEC]... [--no-decoder N]... < iq\n"
+               "                [--width HZ] [--standard dvbs] [--plan NAME] [--region NAME] [--drop] [--flex SPEC]... [--no-decoder N]... < iq\n"
                "       onair-rx --lua      OnAir's Wireshark Lua dissector (USER0 is Mode S)\n"
                "       onair-rx --version\n"
                "IQ on stdin, interleaved little endian; --freq is the radio frequency at 0 Hz of the input; one JSON object\n"
@@ -114,7 +115,9 @@ static void usage(FILE* f) {
                "plan, which is otherwise the one for --freq; --drop (wisun, tetra, gsmr, lte, dvbs) lets the receiver drop\n"
                "what its decoder has no time for (wisun: bursts; tetra, gsmr, lte: the input while a stretch is decoded; dvbs:\n"
                "frames), as it does live, instead of waiting for it; --width (dvbs) is the band the carrier is in, around\n"
-               "0 Hz; --flex (sensors) adds a decoder in rtl_433's flex syntax, and --no-decoder (sensors) leaves out the one of\n"
+               "0 Hz; --standard dvbs (dvbs) keeps its search to DVB-S, so a DVB-S2 carrier does not lock; --ts-port (dvbt, dvbs)\n"
+               "serves the receiver's transport stream on 127.0.0.1:PORT, with time and gap marks (dvbs: instead of --pcap-port);\n"
+               "--flex (sensors) adds a decoder in rtl_433's flex syntax, and --no-decoder (sensors) leaves out the one of\n"
                "that rtl_433 protocol number. Modes:");
     for (const Mode& m : kModes) fprintf(f, " %s", m.name);
     for (size_t i = 0; i < kBusModeCount; i++) fprintf(f, " %s", kBusModes[i].name);
@@ -162,6 +165,10 @@ int main(int argc, char** argv) {
             const double hz = strtod(argv[++i], &end);
             if (!*argv[i] || *end || !std::isfinite(hz) || hz <= 0) { fprintf(stderr, "onair-rx: bad --width %s\n", argv[i]); return 2; }
             o.width = hz;
+        }
+        else if (a == "--standard" && val) {
+            o.standard = argv[++i];
+            if (o.standard != "dvbs") { fprintf(stderr, "onair-rx: bad --standard %s (dvbs)\n", argv[i]); return 2; }
         }
         else if (a == "--plan" && val) {
             o.plan = argv[++i];
@@ -212,6 +219,8 @@ int main(int argc, char** argv) {
     if (o.tsBuffer && !o.tsPort) { fprintf(stderr, "onair-rx: --ts-buffer requires --ts-port\n"); return 2; }
     if (o.bandwidthMhz && o.mode != "dvbt") { fprintf(stderr, "onair-rx: %s has no --bandwidth (dvbt only)\n", o.mode.c_str()); return 2; }
     if (polled && polled->chan < 0 && o.pcapPort) { fprintf(stderr, "onair-rx: %s has no packets (no --pcap-port)\n", polled->name); return 2; }
+    // dvbs: with --ts-port its transport stream goes to the port whole and nothing is read out of it for the pcap port
+    if (o.tsPort && o.pcapPort) { fprintf(stderr, "onair-rx: %s takes --ts-port or --pcap-port, not both\n", o.mode.c_str()); return 2; }
 
     PcapPort pcap;
     if (o.pcapPort) {

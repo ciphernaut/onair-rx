@@ -15,8 +15,8 @@ attribution term (its `ADDITIONAL-TERMS.md`), which the two lines above and `ona
 
 ```
 onair-rx --mode MODE --rate HZ [--format cf32|cs16] [--freq HZ] [--pcap-port PORT] [--bandwidth MHZ]
-         [--ts-port PORT [--ts-buffer PACKETS]] [--width HZ] [--plan NAME] [--region NAME] [--drop]
-         [--flex SPEC]... [--no-decoder N]... < iq
+         [--ts-port PORT [--ts-buffer PACKETS]] [--width HZ] [--standard dvbs] [--plan NAME] [--region NAME]
+         [--drop] [--flex SPEC]... [--no-decoder N]... < iq
 onair-rx --lua > onair.lua     # OnAir's Wireshark Lua dissector (USER0 is Mode S)
 onair-rx --version
 ```
@@ -58,7 +58,7 @@ sample of the block it was drained after) stands to the frame on the air.
 | `tetra` | polled, packets | 200 kHz; 2 MHz | needs `--freq`; `--drop` | each cell's synchronisation burst, SYSINFO, neighbour broadcast; signalling blocks as packets | traffic, anything addressed to a terminal, encrypted signalling (given as received) | up to one stretch (2.3 s) after the frame, and one block; with `--drop` also the worker's timing | yes (0.11 s a second) |
 | `gsmr` | polled, packets | 1 MHz; 2 MHz | needs `--freq`; `--drop` | each cell's SCH and System Information 1 to 4; BCCH blocks as packets | CCCH (counted, not published), traffic | up to one stretch (2.2 s) after the frame, and one block; with `--drop` also the worker's timing | on average (0.62 s a second; a run ends a decode after its input) |
 | `lte` | polled, packets | 1.92 MHz (search and MIB; the system information needs the whole carrier: 4.6 MHz for 5 MHz); 4.6 MHz | needs `--freq`; `--drop` | each cell's PCI, MIB, SIB1 to SIB5 (and the SIBs it lists); the SI messages as packets | the MIB as a packet (OnAir publishes the SI messages only), paging, anything addressed to a phone, the uplink | up to one block (0.2 s) after the frame, and one block; with `--drop` also the worker's timing | **no** (3.9 s a second at 4.6 MHz, 14 at 20 MHz); yes with `--drop`, which decodes the blocks it has time for |
-| `dvbs` | polled, packets | 2 MHz; 10 MHz (4 MHz for MPE and ULE) | `--width`; `--drop` | DVB-S and DVB-S2 carriers nearest 0 Hz; IP in GSE, MPE and ULE, whole datagrams as packets | DVB-S2X beyond OnAir's, encrypted payloads (given as received), the transport stream itself | up to one poll (0.25 s) and one block after the frame; with `--drop` the decoder threads' timing | yes (0.48 s a second at 10 MHz with `--width`) |
+| `dvbs` | polled, packets | 2 MHz; 10 MHz (4 MHz for MPE and ULE) | `--width`; `--drop`; `--standard`; `--ts-port` (instead of `--pcap-port`) | DVB-S and DVB-S2 carriers nearest 0 Hz; IP in GSE, MPE and ULE, whole datagrams as packets; or, with `--ts-port`, the transport stream itself | DVB-S2X beyond OnAir's, encrypted payloads (given as received) | up to one poll (0.25 s) and one block after the frame; with `--drop` the decoder threads' timing | yes (0.48 s a second at 10 MHz with `--width`) |
 
 - **stdin:** interleaved little-endian IQ at `--rate` Hz, `cf32` (the default) or `cs16`, the signal's channel at
   0 Hz (HFDL: its dial frequency at 0 Hz). The receivers' minimum rates: ADS-B 2 MHz (2.4 MHz is usual); the bus
@@ -92,7 +92,10 @@ sample of the block it was drained after) stands to the frame on the air.
     than --rate <R>`.
   - `--width` (`dvbt`): a tuning hint, the job's band, Hz: the widest channel of 8, 7, 6 and 5 MHz that fits in it is
     tried first, then the others in turn as without it. Nothing is filtered. `--bandwidth` still fixes the width.
-- **`--ts-port PORT`, `--ts-buffer PACKETS`:** `dvbt` only. The receiver's transport stream, whole 188-byte packets in
+  - `--standard dvbs` (`dvbs`): the receiver hunts for first-generation DVB-S alone (OnAir's `setStandardHint(1)`: no
+    DVB-S2 frame hunt), so a DVB-S2 or DVB-S2X carrier never locks and its lines say `locked: false`. Without it every
+    standard is tried. Any other value exits 2 with `onair-rx: bad --standard <value> (dvbs)`.
+- **`--ts-port PORT`, `--ts-buffer PACKETS`:** `dvbt` and `dvbs`. The receiver's transport stream, whole 188-byte packets in
   order (the transport error indicator as the receiver set it), served on 127.0.0.1:PORT to one reader at a time, with
   timing and gap marks as tagged null packets: the byte format is ZetaSDR's `docs/handler-mpegts.md`. A time mark
   (the input sample count) opens each connection and comes at least every quarter second of input; a gap mark comes
@@ -100,7 +103,15 @@ sample of the block it was drained after) stands to the frame on the air.
   receiver and the writer holds two seconds of input, or `--ts-buffer` packets; on overflow the oldest packets go. A
   reader that stops reading is dropped after 0.2 s, and the queue is cleared on a disconnect, so a stalled reader never
   holds up the receiver or its status lines. `--ts-buffer` without `--ts-port` exits 2 with `onair-rx: --ts-buffer
-  requires --ts-port`; either with another mode with `onair-rx: <mode> takes no --<option>`.
+  requires --ts-port`; either with another mode with `onair-rx: <mode> takes no --<option>`. Packets are queued only while
+  a reader is connected: a reader that connects late gets the stream from then on. When the input ends, the last poll
+  delivers what the receiver holds, the queue is written out and the connection is closed.
+  `dvbs`: the stream of a DVB-S carrier, or of a DVB-S2 one carrying a transport stream (not GSE), at the input fed when
+  the receiver's decoder thread delivers it (up to a poll, 0.25 s, after the packet's symbols; the time marks share that
+  grain). With `--ts-port` the stream goes to the port whole and nothing is read out of it: no MPE or ULE, so
+  `datagrams` counts GSE alone, and `--pcap-port` in the same run exits 2 with `onair-rx: dvbs takes --ts-port or
+  --pcap-port, not both`. Without `--ts-port`, `dvbs` is as before: the stream is handed back to the receiver for MPE and
+  ULE.
 - **stdout, adsb:** one JSON object per decoded Mode S frame, flushed per line. A line carries only what its own frame
   established, as an SBS (BaseStation) line does, never a value remembered from an earlier frame. A member whose value
   is not known is absent, never null.
@@ -355,7 +366,7 @@ sample of the block it was drained after) stands to the frame on the air.
   | `tetra` | `TetraReceiver` | 200 kHz (2 MHz usual) | 0.25 s | `tetra.cell` | `freq_hz`, `mcc`, `mnc`, `colour_code`, `la`, `network_time`, `neighbours`, `snr_db` |
   | `gsmr` | `GsmrReceiver` | 1 MHz (2 MHz in the node's row, 5 MHz OnAir's usual) | 0.25 s | `gsmr.cell` | `freq_hz`, `arfcn`, `bsic`, `mcc`, `mnc`, `lac`, `cell_id`, `snr_db` |
   | `lte` | `CellReceiver` | 1.92 MHz for the cell search and the MIB; the whole carrier for SIB1 (4.6 MHz for 5 MHz; 20 MHz OnAir's usual) | 0.25 s | `lte.cell` | `freq_hz`, `pci`, `bandwidth_hz`, `mcc`, `mnc`, `tac`, `cell_id`, `sibs`, `snr_db` |
-  | `dvbs` | `DvbsReceiver` and its `dvbsip::IpSink` | 2 MHz (10 MHz OnAir's usual) | 0.25 s | `dvbs.status` | `locked`, `standard`, `symbol_rate`, `modcod`, `snr_db`, `datagrams` |
+  | `dvbs` | `DvbsReceiver` and its `dvbsip::IpSink` | 2 MHz (10 MHz OnAir's usual) | 0.25 s | `dvbs.status` | `locked`, `standard`, `symbol_rate`, `modcod`, `snr_db`, `mer_db`, `roll_off`, `roll_off_source`, `code_rate`, `offset_hz`, `inverted`, `rs_clean`, `rs_corrected`, `rs_failed`, `datagrams` |
 
   - `rds`: the FM station at 0 Hz of the input (OnAir's station finder is off, so the station is the one at the
     centre however weak; the receiver is silent, no sound device is opened). One line per RDS group from the
@@ -532,8 +543,17 @@ sample of the block it was drained after) stands to the frame on the air.
     stays within 0.1 % of it, since it moves by tens of ppm from poll to poll), `modcod` (as OnAir's receiver window
     spells it: `QPSK 2/3`, with ` short` or ` medium` frames, ` pilots`, and ` VCM` when the MODCOD changes from frame to
     frame, which then makes no line of its own) and `snr_db` (Es/N0 from the symbols, one decimal); and `datagrams`
-    (always: the IP datagrams so far, all encapsulations). `snr_db` and `datagrams` make no line of their own. A
-    transport stream that carries no IP is decoded and dropped (no `dvbt`-style service list). Nothing is decrypted.
+    (always: the IP datagrams so far, all encapsulations; GSE alone with `--ts-port`). Since 0.7.0 a locked line also has
+    what else OnAir's telemetry (`DvbsTelemetry`) holds: `mer_db` (the modulation error ratio, one decimal; OnAir
+    measures it the same way as `snr_db`, so the two are equal), `roll_off` (the roll-off the matched filter uses, two
+    decimals) and `roll_off_source` (`measured` from the spectrum, `signalled` in a DVB-S2 stream, or `assumed`: 0.35,
+    OnAir's default when the carrier is under 15 dB above the noise and nothing signals it), `code_rate` (`2/3`: the
+    rate in `modcod`, alone), `offset_hz` (the carrier's offset from 0 Hz of the input, an integer), `inverted` (the
+    spectrum is turned around, as after a high-side LNB) and, on DVB-S only, `rs_clean`, `rs_corrected` and
+    `rs_failed` (the Reed-Solomon (204,188) packets decoded clean, corrected and not decodable since the decoder last
+    started). `snr_db`, the members added in 0.7.0 and `datagrams` make no line of their own; an unlocked line has
+    none of them but `datagrams`. Without `--ts-port`, a transport stream that carries no IP is decoded and dropped (no
+    `dvbt`-style service list); with it, the stream is served on the port (above). Nothing is decrypted.
     **`--width HZ`**: the band the carrier is in, around 0 Hz (ZetaSDR passes the job's band). OnAir's receiver has no
     switch to bound its symbol rate search (only a manual rate, `setSymbolRate`), so the session cuts the input to the
     band before the receiver sees it: a linear-phase FIR low-pass (Blackman-windowed sinc, 5 % of the band as its
@@ -694,7 +714,9 @@ test/only.sh                              # the modes only OnAir decodes (ble, l
                                           # two (taskset); tetra, gsmr and lte run twice, on one CPU, through a pipe,
                                           # with --drop, cut shorter than a stretch and at real time through a pipe;
                                           # lte --drop at 20 MHz from a writer of 4 MB writes; dvbs the same with GSE,
-                                          # and MPE and ULE, --width (one over the rate refused), and noise (about 3.5 min)
+                                          # and MPE and ULE, --width (one over the rate refused), --standard dvbs on
+                                          # DVB-S and DVB-S2, --ts-port (the stream, its marks, a lost lock's gap
+                                          # mark), and noise (about 3.5 min)
 ```
 
 The wrapper's headers are on the quoted include path only (`-iquote`), so that `src/poll.h` does not stand in for the
@@ -843,7 +865,8 @@ followed by `+patched` (`onair-rx --version`: `OnAir a63c3a8+patched`).
   carrier, the members compared and the line) and hands that to a `CellLog`, which writes a cell's first line and its
   changed ones. `dvbs` (`src/poll_dvbs.cpp`) is a status mode with the cadence of `poll_tv.cpp`'s (`Cadence`,
   `src/poll.h`): its session filters the input to `--width` (`BandFilter`), feeds the blocking receiver, hands its
-  transport stream back for MPE and ULE and flushes it at each poll. A row with a hub
+  transport stream back for MPE and ULE (or, with `--ts-port`, to the same `TsPort`, `src/ts_port.cpp`, that `dvbt`
+  serves its stream through) and flushes it at each poll. A row with a hub
   channel (`chan`) has a `HubTap` with a pcap port, drained after every block and after the last poll; a row with
   `needsFreq` refuses to run without `--freq`.
 - `src/ais.cpp`: AIS's lines. A joiner puts a message's sentences back together (OnAir publishes them one after the

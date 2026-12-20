@@ -5,19 +5,24 @@
 // width and the cyclic line), hunts for DVB-S and DVB-S2 frames and decodes them on decoder threads of its own. The IP it
 // carries goes to the receiver's IP sink (dvbsip::IpSink), which reassembles the datagrams and hands each one whole to OnAir's
 // Wireshark hub (the dvbip channel): from GSE, which the receiver reads out of the DVB-S2 frames itself, and from MPE and ULE,
-// which it reads out of the transport stream it is handed back (feedTs; the session hands it every packet it decodes). The
-// line is a status line with the cadence of the other status modes (Cadence, poll.h): whether it is locked, the standard, the
-// symbol rate and the MODCOD, which make a line when they change, and the SNR and the datagrams so far, which do not.
+// which it reads out of the transport stream it is handed back (feedTs; the session hands it every packet it decodes). With
+// --ts-port the session hands that transport stream to the port instead (TsPort, as dvbt's), whole, and nothing is read out of
+// it: GSE alone is still counted. The line is a status line with the cadence of the other status modes (Cadence, poll.h):
+// whether it is locked, the standard, the symbol rate and the MODCOD, which make a line when they change, and what the
+// receiver measures (the SNR and MER, the roll-off, the code rate, the carrier's offset, whether the spectrum is inverted, the
+// Reed-Solomon counts) and the datagrams so far, which do not. --standard dvbs keeps the receiver to first-generation DVB-S.
 //
 // The receiver drops frames when its decoder threads fall behind, as it does live. Unless --drop it is told to wait for them
 // instead (setBlocking, its switch for recordings), and every poll waits until what was fed is decoded and delivered (flush),
 // so that each line depends on the input alone. --width bounds the carrier: the input is cut to the band (BandFilter) before
 // the receiver sees it.
 #include "poll.h"
+#include "ts_port.h"
 #include "dect2/dsp/fftutil.h"
 #include "dect2/dvbs/dvbs_rx.h"
 #include "dect2/dvbs/dvbs_tel.h"
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -98,22 +103,34 @@ private:
 
 // The standard as the line names it (DvbsTelemetry::standard); nullptr while it is not known
 const char* standardName(int s) { return s == 1 ? "dvbs" : s == 2 ? "dvbs2" : s == 3 ? "dvbs2x" : nullptr; }
+// Where the roll-off the matched filter uses came from (DvbsTelemetry::rollOffSource)
+const char* rollOffSourceName(int s) { return s == 1 ? "measured" : s == 2 ? "signalled" : "assumed"; }
 
 class DvbsSession : public PollSession {
 public:
     explicit DvbsSession(double rate) : cad_(rate) {}
-    void open(const Options& o) {
+    bool open(const Options& o, std::string* err) {
+        if (o.tsPort && !transport_.open(o.tsPort, o.rate, o.tsBuffer, *err)) return false;
+        sendTransport_ = o.tsPort != 0;
         // the receiver's decoders on the CPU, as everywhere OnAir has no GPU decoder for: the same lines everywhere
         rx_.setComputeMode(0);
         rx_.setBlocking(!o.drop);
+        // --standard dvbs: no DVB-S2 frame hunt (nor super-frame stripping), so a DVB-S2 carrier never locks
+        if (o.standard == "dvbs") rx_.setStandardHint(1);
         rx_.configure(o.rate);
         drop_ = o.drop;
         if (o.width > 0 && o.width < o.rate) band_ = std::make_unique<BandFilter>(o.rate, o.width);
-        // The transport stream the receiver decodes (DVB-S, and DVB-S2 carrying one) handed back to it, for MPE and ULE (the
-        // engine's way, which the receiver's header names): on the receiver's decoder thread, outside its IP lock
-        rx_.setPacketCallback([this](const uint8_t* p, size_t n, double) { rx_.feedTs(p, n); });
+        // The transport stream the receiver decodes (DVB-S, and DVB-S2 carrying one), on the receiver's decoder thread, outside
+        // its IP lock: to the port as it comes (the transport error indicator as the receiver set it), at the input fed so far;
+        // or, without one, handed back to the receiver for MPE and ULE (the engine's way, which the receiver's header names)
+        rx_.setPacketCallback([this](const uint8_t* p, size_t n, double) {
+            if (sendTransport_) transport_.packets(p, n, sample_.load());
+            else rx_.feedTs(p, n);
+        });
+        return true;
     }
     void feed(const cf32* x, size_t n) override {
+        sample_ += n;
         cad_.fed(n);
         if (!band_) { rx_.feed(x, n); return; }
         cut_.clear();
@@ -132,6 +149,9 @@ public:
         // the error correction delivers, at a symbol rate a line can carry (outside 100 kBd to 100 MBd, or not finite, the line is
         // written not locked, with no rate)
         const bool locked = standard && tel_.lockFec && dvbsRateUsable(tel_.symbolRate);
+        // a lost lock is a gap of unknown length in the transport stream (as dvbt's)
+        if (hadLock_ && !locked && sendTransport_) transport_.gap();
+        hadLock_ = locked;
         // The symbol rate the timing loop follows moves by tens of ppm from poll to poll: the line has it to 1 ksym/s, and the
         // last one written is kept while the loop stays within kRateHold of it
         if (!locked) rate_ = 0;
@@ -153,7 +173,19 @@ public:
             if (locked) {
                 j.str("standard", standard).num("symbol_rate", rate_);
                 if (!modcod.empty()) j.str("modcod", measured || !tel_.vcm ? modcod : std::string("VCM"));
-                if (measured && std::isfinite(tel_.snrDb)) j.num("snr_db", (double)tel_.snrDb, 1);
+                if (measured) {
+                    if (std::isfinite(tel_.snrDb)) j.num("snr_db", (double)tel_.snrDb, 1);
+                    // what else the receiver measures; none of it makes a line of its own
+                    if (std::isfinite(tel_.merDb)) j.num("mer_db", (double)tel_.merDb, 1);
+                    if (std::isfinite(tel_.rollOff) && tel_.rollOff > 0)
+                        j.num("roll_off", (double)tel_.rollOff, 2).str("roll_off_source", rollOffSourceName(tel_.rollOffSource));
+                    if (!tel_.codeRate.empty()) j.str("code_rate", tel_.codeRate);
+                    if (std::isfinite(tel_.cfoHz)) j.num("offset_hz", (long long)std::llround(tel_.cfoHz));
+                    j.flag("inverted", tel_.inverted);
+                    if (tel_.standard == 1)   // DVB-S's Reed-Solomon (204,188) packets since the decoder last started
+                        j.num("rs_clean", (long long)tel_.rsClean).num("rs_corrected", (long long)tel_.rsCorrected)
+                            .num("rs_failed", (long long)tel_.rsFailed);
+                }
             }
             if (measured) j.num("datagrams", (long long)tel_.ip.packets);
             return j;
@@ -163,6 +195,10 @@ public:
 
 private:
     static constexpr double kRateHold = 1e-3;
+    // before the receiver, so that it outlives the receiver's decoder threads, which call into it
+    TsPort transport_;
+    bool sendTransport_ = false, hadLock_ = false;
+    std::atomic<uint64_t> sample_{0};   // the input fed so far: a transport packet's time (fed on this thread, read on a decoder's)
     DvbsReceiver rx_;
     DvbsTelemetry tel_;
     uint64_t seq_ = 0;
@@ -195,7 +231,7 @@ std::unique_ptr<PollSession> openDvbs(const Options& o, std::string* err) {
     // DECT2_NOGPU, keeps the GPU untouched. OnAir says so on stderr once.
     setenv("DECT2_NOGPU", "1", 1);
     auto s = std::make_unique<DvbsSession>(o.rate);
-    s->open(o);
+    if (!s->open(o, err)) return nullptr;
     return s;
 }
 

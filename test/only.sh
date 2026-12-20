@@ -22,7 +22,9 @@
 # chain carrying one known UDP datagram in GSE, in MPE and in ULE): a status line at first lock or 2 s, then on a change and at
 # least every 2 s, the datagrams counted and on the pcap port byte for byte, --width bounding the carrier the receiver takes,
 # the same bytes from runs on one CPU, through a pipe and from a writer at real time, a cut input, --drop, a --width wider
-# than the rate refused, and noise alone.
+# than the rate refused, and noise alone; the measured members of a locked line (MER, roll-off, code rate, offset, inversion,
+# DVB-S's Reed-Solomon counts); --standard dvbs locking on DVB-S and not on DVB-S2; and --ts-port: the transport stream
+# (DVB-S, and DVB-S2 carrying one) with its time marks, a gap mark where the lock was lost, and --pcap-port refused with it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 bin=${ONAIR_RX:-$here/onair-rx}
@@ -137,9 +139,9 @@ refuses "onair-rx: 1000000 Hz is too low for dvbs (at least 2000000 Hz)" --mode 
 refuses "onair-rx: dvbs: --width 12000000 is wider than --rate 10000000" --mode dvbs --rate 10000000 --width 12000000 ||
   fail "dvbs with a --width wider than its --rate"
 
-# --- the options a mode does not take: every mode before this plan refuses all four; ble, zigbee, thread and wifi all four;
-# lorawan all but --plan; zwave all but --region; wisun --width and --plan; tetra, gsmr and lte --width, --plan and
-# --region; dvbs --plan and --region; dvbt --plan, --region and --drop. Each mode gets the rate and the --freq it needs, so that the option is the only thing wrong
+# --- the options a mode does not take: every mode before this plan refuses all five; ble, zigbee, thread and wifi all five;
+# lorawan all but --plan; zwave all but --region; wisun --width, --plan and --standard; tetra, gsmr and lte --width, --plan,
+# --region and --standard; dvbs --plan and --region; dvbt --plan, --region, --drop and --standard. Each mode gets the rate and the --freq it needs, so that the option is the only thing wrong
 for row in "adsb 2400000" "pocsag 1000000" "flex 1000000" "acars 1000000 131525000" "aprs 240000" "ais 250000 162000000" \
   "vdl2 250000 136975000" "hfdl 24000 8927000" "rs41 2000000" "dfm 2000000" "m20 2000000" "rds 500000" "dmr 48000" \
   "p25 250000" "m17 250000" "dvbt 10000000" "video 8000000" "ble 4000000" "lorawan 2000000 $lora_hz" \
@@ -148,22 +150,31 @@ for row in "adsb 2400000" "pocsag 1000000" "flex 1000000" "acars 1000000 1315250
   read -r m rate hz <<<"$row"
   f=(--mode "$m" --rate "$rate")
   [ -z "${hz:-}" ] || f+=(--freq "$hz")
-  for opt in "width 2000000" "plan EU868" "region EU" "drop"; do
+  for opt in "width 2000000" "plan EU868" "region EU" "drop" "standard dvbs"; do
     read -r o v <<<"$opt"
     case "$m/$o" in lorawan/plan | zwave/region | wisun/region | wisun/drop | tetra/drop | gsmr/drop | lte/drop | dvbs/width | \
-      dvbs/drop | dvbt/width) continue ;; esac
+      dvbs/drop | dvbs/standard | dvbt/width) continue ;; esac
     a=(--"$o")
     [ -z "${v:-}" ] || a+=("$v")
     refuses "onair-rx: $m takes no --$o" "${f[@]}" "${a[@]}" >/dev/null || fail "$m with --$o"
   done
 done
 echo "ok: every mode refuses the options it does not take (lorawan takes --plan, zwave --region, wisun --region and --drop," \
-  "tetra, gsmr and lte --drop, dvbs --width and --drop, dvbt --width)"
-# --- --ts-port and --ts-buffer are dvbt's alone, and --ts-buffer needs --ts-port
+  "tetra, gsmr and lte --drop, dvbs --width, --drop and --standard, dvbt --width)"
+refuses "onair-rx: bad --standard dvbs2 (dvbs)" --mode dvbs --rate 10000000 --standard dvbs2 >/dev/null ||
+  fail "dvbs with --standard dvbs2"
+# --- --ts-port and --ts-buffer are dvbt's and dvbs's alone, --ts-buffer needs --ts-port, and dvbs takes --ts-port or
+# --pcap-port, not both
 refuses "onair-rx: adsb takes no --ts-port" --mode adsb --rate 2400000 --ts-port 40000 >/dev/null || fail "adsb with --ts-port"
+refuses "onair-rx: tetra takes no --ts-buffer" --mode tetra --rate 2000000 --freq "$te_hz" --ts-buffer 100 >/dev/null ||
+  fail "tetra with --ts-buffer"
 refuses "onair-rx: --ts-buffer requires --ts-port" --mode dvbt --rate 10000000 --ts-buffer 100 >/dev/null ||
   fail "dvbt with --ts-buffer and no --ts-port"
-echo "ok: --ts-port and --ts-buffer are dvbt's alone; --ts-buffer needs --ts-port"
+refuses "onair-rx: --ts-buffer requires --ts-port" --mode dvbs --rate 10000000 --ts-buffer 100 >/dev/null ||
+  fail "dvbs with --ts-buffer and no --ts-port"
+refuses "onair-rx: dvbs takes --ts-port or --pcap-port, not both" --mode dvbs --rate 10000000 --ts-port 40000 \
+  --pcap-port 40001 >/dev/null || fail "dvbs with --ts-port and --pcap-port"
+echo "ok: --ts-port and --ts-buffer are dvbt's and dvbs's alone; --ts-buffer needs --ts-port; dvbs refuses --ts-port with --pcap-port"
 
 [ -x "$gen" ] || fail "no test signal generator at $gen (run ./build.sh)"
 
@@ -805,12 +816,13 @@ rm -f "$d"/lte20.sigmf-*
 # --- DVB-S: a polled status mode. onair-gen plays OnAir's transmitter chain for 4 s carrying one UDP datagram over and over
 # (gse: DVB-S2 QPSK 2/3, the datagram in a GSE packet of every BBFRAME; mpe: DVB-S QPSK 2/3, in MPE sections; ule: DVB-S2
 # QPSK 2/3 carrying a transport stream, in ULE SNDUs) and says its symbol rate and the datagram's bytes.
-# dvbscheck <tag> <rate> <standard | noise> [<samples>]: every line a dvbs.status with an integer t_sample that never goes
-# down, locked and datagrams (never going down) always, no null, no decimal number but snr_db; the first line at most 2 s of
-# samples in and
-# never more than 2 s between two lines; a locked line has the standard, the generator's symbol rate (to 1 ksym/s), the
-# modcod QPSK 2/3 and snr_db, and an unlocked one none of them; some locked line, and a line with at least one datagram.
-# noise: at least three lines, none locked, no datagram
+# dvbscheck <tag> <rate> <standard | noise | none> [<samples>]: every line a dvbs.status with an integer t_sample that never
+# goes down, locked and datagrams (never going down) always, no null, no decimal number but snr_db, mer_db and roll_off; the
+# first line at most 2 s of samples in and never more than 2 s between two lines; a locked line has the standard, the
+# generator's symbol rate (to 1 ksym/s), the modcod QPSK 2/3, snr_db, mer_db, roll_off (0.35, as both generators send it,
+# whether measured, signalled or assumed), code_rate 2/3, an integer offset_hz within 1 kHz, inverted false, and on DVB-S
+# the Reed-Solomon counts (rs_clean growing, none failed), and an unlocked one none of them; some locked line, and a line with
+# at least one datagram. noise: at least three lines, none locked, no datagram; none: no line locked
 dvbscheck() {
   python3 -I - "$d/$1.jsonl" "$d/$1.gen" "$2" "${4:-$(samples "$1")}" "$3" <<'EOF'
 import json, re, sys
@@ -826,19 +838,37 @@ for n, o in enumerate(ls):
     assert t - last <= 2 * rate, f"line {n}: {(t - last) / rate:.3f} s after the line before (or the start)"
     last = t
     assert all(v is not None for v in o.values()), f"line {n}: a null member"
-    assert all(type(v) in (bool, int, str) for k, v in o.items() if k != "snr_db"), f"line {n}: a decimal number {o!r}"
+    assert all(type(v) in (bool, int, str) for k, v in o.items() if k not in ("snr_db", "mer_db", "roll_off")), \
+        f"line {n}: a decimal number {o!r}"
     assert type(o.get("locked")) is bool, f"line {n}: locked {o.get('locked')!r}"
     assert type(o.get("datagrams")) is int and o["datagrams"] >= count, f"line {n}: datagrams {o.get('datagrams')!r} after {count}"
     count = o["datagrams"]
-    signal = ("standard", "symbol_rate", "modcod", "snr_db")
+    signal = ("standard", "symbol_rate", "modcod", "snr_db", "mer_db", "roll_off", "roll_off_source", "code_rate", "offset_hz",
+              "inverted", "rs_clean", "rs_corrected", "rs_failed")
     if not o["locked"]:
         assert not any(k in o for k in signal), f"line {n}: an unlocked line with {o!r}"
         continue
+    assert want != "none", f"line {n}: locked {o!r}"
     assert o.get("standard") == want, f"line {n}: standard {o.get('standard')!r}, the generator sent {want}"
     rs = int(re.search(r"at (\d+) symbol/s", open(genlog).read()).group(1))
     assert type(o.get("symbol_rate")) is int and abs(o["symbol_rate"] - rs) <= 1000, f"line {n}: symbol_rate {o.get('symbol_rate')!r}, sent {rs}"
     assert o.get("modcod") == "QPSK 2/3", f"line {n}: modcod {o.get('modcod')!r}"
     assert type(o.get("snr_db")) in (int, float), f"line {n}: snr_db {o.get('snr_db')!r}"
+    assert type(o.get("mer_db")) in (int, float), f"line {n}: mer_db {o.get('mer_db')!r}"
+    assert type(o.get("roll_off")) in (int, float) and abs(o["roll_off"] - 0.35) < 0.026, f"line {n}: roll_off {o.get('roll_off')!r}"
+    assert o.get("roll_off_source") in ("measured", "signalled", "assumed"), f"line {n}: roll_off_source {o.get('roll_off_source')!r}"
+    assert o.get("code_rate") == "2/3", f"line {n}: code_rate {o.get('code_rate')!r}"
+    assert type(o.get("offset_hz")) is int and abs(o["offset_hz"]) <= 1000, f"line {n}: offset_hz {o.get('offset_hz')!r}"
+    assert o.get("inverted") is False, f"line {n}: inverted {o.get('inverted')!r}"
+    rsk = ("rs_clean", "rs_corrected", "rs_failed")
+    if want == "dvbs":
+        assert all(type(o.get(k)) is int and o[k] >= 0 for k in rsk), f"line {n}: Reed-Solomon counts {o!r}"
+        assert o["rs_clean"] > 0 and o["rs_failed"] == 0, f"line {n}: Reed-Solomon counts {o!r}"
+    else:
+        assert not any(k in o for k in rsk), f"line {n}: Reed-Solomon counts on {want}: {o!r}"
+if want == "none":
+    print(f"ok: {sys.argv[1].split('/')[-1]}: {len(ls)} dvbs.status line(s), none locked")
+    sys.exit(0)
 if want == "noise":
     assert len(ls) >= 3 and not any(o["locked"] for o in ls) and count == 0, f"{len(ls)} line(s) on noise: {ls!r}"
     print(f"ok: dvbs on {nsamp / rate:.0f} s of noise: {len(ls)} lines, none locked, no datagram, at most 2 s apart")
@@ -931,7 +961,123 @@ for e in mpe ule; do
   dvbscheck "dvbs-$e" 4000000 "$([ "$e" = mpe ] && echo dvbs || echo dvbs2)" || fail "dvbs with $e"
   pcap "dvbs-$e" 101 --mode dvbs --rate 4000000 || fail "dvbs with $e on the pcap port"
 done
-rm -f "$d"/dvbs*.iq
+# --standard dvbs: the receiver hunts for DVB-S alone. The DVB-S carrier (mpe) locks as without it; the DVB-S2 ones (gse, ule)
+# never do
+ln -f "$d/dvbs-mpe.iq" "$d/dvbs-mpe-s1.iq"
+cp "$d/dvbs-mpe.gen" "$d/dvbs-mpe-s1.gen"
+rx dvbs-mpe-s1 --mode dvbs --rate 4000000 --standard dvbs
+dvbscheck dvbs-mpe-s1 4000000 dvbs || fail "dvbs --standard dvbs on a DVB-S carrier"
+gen dvbs-gse --mode dvbs --rate 4000000
+for e in gse ule; do
+  ln -f "$d/dvbs-$e.iq" "$d/dvbs-$e-s1.iq"
+  cp "$d/dvbs-$e.gen" "$d/dvbs-$e-s1.gen"
+  rx "dvbs-$e-s1" --mode dvbs --rate 4000000 --standard dvbs
+  dvbscheck "dvbs-$e-s1" 4000000 none || fail "dvbs --standard dvbs on a DVB-S2 carrier ($e)"
+done
+# --ts-port: the receiver's transport stream on the port, under ZetaSDR's handler-mpegts contract. tsport <tag> <format>
+# <want PID> <all | state> <onair-rx args...>: a reader connected before any input reads the port to its close, which comes when onair-rx
+# exits; the stream is whole 188-byte packets, a time mark (null PID, ZETATSMK, version 1, kind 1) first, the time marks'
+# sample counts never going down, a gap mark always followed by a time mark; the generator's PID among the packets; the
+# lines those of the run without the port (all: every member but datagrams; state: event, t_sample, locked, standard,
+# symbol_rate and modcod, for input whose relock the receiver decodes with its threads' timing, as 0.6.0 does), and no
+# datagram read out of the stream. Prints the marks; the stream in $d/<tag>.ts
+tsport() {
+  python3 -I - "$bin" "$d" "$@" <<'EOF'
+import json, socket, subprocess, sys, threading, time
+binary, d, tag, fmt, want_pid, cmp, args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5], 0), sys.argv[6], sys.argv[7:]
+iq = f"{d}/{tag}.iq"
+s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+p = subprocess.Popen([binary, "--format", fmt, *args, "--ts-port", str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                     stderr=subprocess.PIPE)
+deadline = time.time() + 10
+while True:
+    try:
+        c = socket.create_connection(("127.0.0.1", port)); break
+    except OSError:
+        assert time.time() < deadline, "the reader did not connect"
+        time.sleep(0.02)
+time.sleep(0.2)   # the writer takes the connection within 50 ms; only then are packets queued for it
+got = []
+def read():
+    buf = b""
+    while (b := c.recv(65536)): buf += b
+    got.append((buf, time.monotonic()))
+th = threading.Thread(target=read); th.start()
+out, err = p.communicate(open(iq, "rb").read(), timeout=180)
+ended = time.monotonic()
+th.join(10)
+assert got, "the port did not close"
+assert p.returncode == 0, f"exit {p.returncode}: {err.decode(errors='replace')}"
+data, closed = got[0]
+assert closed - ended < 1, f"the port closed {closed - ended:.2f} s after onair-rx exited"
+# the lines of the run without the port, but for datagrams: with the port nothing is read out of the transport stream (MPE,
+# ULE), so they count GSE alone, which these carriers do not have
+state = ("event", "t_sample", "locked", "standard", "symbol_rate", "modcod")
+keep = (lambda k: k != "datagrams") if cmp == "all" else (lambda k: k in state)
+members = lambda raw: [{k: v for k, v in json.loads(l).items() if keep(k)} for l in raw.splitlines()]
+assert members(out) == members(open(f"{d}/{tag}.jsonl", "rb").read()), "the lines differ from a run without the port"
+assert all(json.loads(l)["datagrams"] == 0 for l in out.splitlines()), "a datagram read out of the transport stream"
+assert data and len(data) % 188 == 0, f"{len(data)} bytes: not whole packets"
+pk = [data[i:i + 188] for i in range(0, len(data), 188)]
+assert all(x[0] == 0x47 for x in pk), "a packet without its sync byte"
+mark = lambda x: x[:3] == b"\x47\x1f\xff" and x[4:12] == b"ZETATSMK" and x[12] == 1
+assert mark(pk[0]) and pk[0][13] == 1, f"the first packet is not a time mark: {pk[0][:22].hex()}"
+assert all(x[22:] == b"\xff" * 166 for x in pk if mark(x)), "a mark not stuffed with 0xff"
+rate = float(args[args.index("--rate") + 1])
+last, gaps, times, since = None, [], 0, 0
+for i, x in enumerate(pk):
+    if mark(x):
+        v = int.from_bytes(x[14:22], "big")
+        if x[13] == 1:
+            assert last is None or v >= last, f"time mark {v} after {last}"
+            last, since, times = v, 0, times + 1
+        elif x[13] == 2:
+            assert mark(pk[i + 1]) and pk[i + 1][13] == 1, "a gap mark not followed by a time mark"
+            gaps.append(v)
+        continue
+    since += 1
+pids = {((x[1] & 0x1f) << 8) | x[2] for x in pk if not mark(x)}
+assert want_pid in pids, f"no packet on PID 0x{want_pid:04x}: {sorted(pids)}"
+n = sum(1 for x in pk if not mark(x))
+open(f"{d}/{tag}.ts", "wb").write(data)
+print(f"ok: {tag} on the ts port: {n} transport packets, PID 0x{want_pid:04x} among them; {times} time marks to sample {last} "
+      f"({last / rate:.2f} s); {len(gaps)} gap mark(s){' ' + str(gaps) if gaps else ''}")
+EOF
+}
+tsport dvbs-mpe cf32 0x0fa0 all --mode dvbs --rate 4000000 || fail "dvbs (DVB-S) on the ts port"
+python3 -I - "$d/dvbs-mpe.ts" "$d/dvbs-mpe.jsonl" <<'EOF' || fail "dvbs (DVB-S) on the ts port"
+import json, sys
+data = open(sys.argv[1], "rb").read()
+pk = [data[i:i + 188] for i in range(0, len(data), 188)]
+assert not any(x[4:12] == b"ZETATSMK" and x[13] == 2 for x in pk), "a gap mark on a carrier that never loses lock"
+ts = [x for x in pk if x[4:12] != b"ZETATSMK"]
+last = json.loads(open(sys.argv[2]).read().splitlines()[-1])
+# every packet the Reed-Solomon decoder passed by the last line came out on the port (the end of input delivers more)
+assert len(ts) >= last["rs_clean"] + last["rs_corrected"], f"{len(ts)} packets, {last['rs_clean']} clean by the last line"
+print(f"ok: no gap mark on a steady carrier; {len(ts)} packets, the last line's rs_clean {last['rs_clean']}")
+EOF
+tsport dvbs-ule cf32 0x0123 all --mode dvbs --rate 4000000 || fail "dvbs (DVB-S2 carrying a transport stream) on the ts port"
+# a lost lock: the DVB-S carrier, 3 s of noise, the carrier again (cs16, from onair-gen's --sigmf pair): a gap mark of count 0
+# where it was lost, the next time mark after the noise
+"$gen" --mode dvbs --rate 4000000 --encap mpe --sigmf "$d/dvbs-gap-pair" 2>/dev/null || fail "onair-gen --mode dvbs --sigmf"
+head -c $((4000000 * 3 * 4)) /dev/urandom >"$d/dvbs-gap.noise"
+cat "$d/dvbs-gap-pair.sigmf-data" "$d/dvbs-gap.noise" "$d/dvbs-gap-pair.sigmf-data" >"$d/dvbs-gap.iq"
+rm -f "$d/dvbs-gap.noise" "$d"/dvbs-gap-pair.sigmf-*
+"$bin" --format cs16 --mode dvbs --rate 4000000 <"$d/dvbs-gap.iq" >"$d/dvbs-gap.jsonl" 2>"$d/dvbs-gap.err" ||
+  fail "dvbs on a lost lock: $(tail -n 3 "$d/dvbs-gap.err")"
+tsport dvbs-gap cs16 0x0fa0 state --mode dvbs --rate 4000000 >"$d/dvbs-gap.ok" || fail "dvbs on the ts port with a lost lock"
+cat "$d/dvbs-gap.ok"
+python3 -I - "$d/dvbs-gap.ts" <<'EOF' || fail "dvbs on the ts port with a lost lock"
+import sys
+data = open(sys.argv[1], "rb").read()
+pk = [data[i:i + 188] for i in range(0, len(data), 188)]
+gaps = [i for i, x in enumerate(pk) if x[4:12] == b"ZETATSMK" and x[13] == 2]
+assert len(gaps) == 1 and int.from_bytes(pk[gaps[0]][14:22], "big") == 0, f"gap marks at {gaps}"
+after = int.from_bytes(pk[gaps[0] + 1][14:22], "big")
+assert after >= 4 * 4000000 + 3 * 4000000, f"the time mark after the gap at sample {after}, before the second carrier"
+print(f"ok: one gap mark (count 0) where the lock was lost; the next time mark at {after / 4e6:.2f} s, in the second carrier")
+EOF
+rm -f "$d"/dvbs*.iq "$d"/dvbs*.ts
 
 # --- the polled path's read-ahead (src/poll.cpp, ReadAhead) is sized per mode. A mode whose session never waits (dvbt) keeps
 # its footprint from a file: its peak RSS within 64 MB of master 9843b13's build on the same run, 32480 kB (measured
