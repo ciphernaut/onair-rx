@@ -98,8 +98,10 @@ sample of the block it was drained after) stands to the frame on the air.
 - **`--ts-port PORT`, `--ts-buffer PACKETS`:** `dvbt` and `dvbs`. The receiver's transport stream, whole 188-byte packets in
   order (the transport error indicator as the receiver set it), served on 127.0.0.1:PORT to one reader at a time, with
   timing and gap marks as tagged null packets: the byte format is ZetaSDR's `docs/handler-mpegts.md`. A time mark
-  (the input sample count) opens each connection and comes at least every quarter second of input; a gap mark comes
-  when lock is lost (count 0) and when the queue overflowed (the count of packets dropped). The queue between the
+  (the input sample count) opens each connection and comes about every quarter second of input; a gap mark comes
+  when lock is lost (count 0), when `--drop`'s read-ahead dropped input (count 0) and when the queue overflowed (the count
+  of packets dropped). Only a connected reader's stream gets a gap mark: a reader that connects after a lost lock starts
+  with a time mark. The queue between the
   receiver and the writer holds two seconds of input, or `--ts-buffer` packets; on overflow the oldest packets go. A
   reader that stops reading is dropped after 0.2 s, and the queue is cleared on a disconnect, so a stalled reader never
   holds up the receiver or its status lines. `--ts-buffer` without `--ts-port` exits 2 with `onair-rx: --ts-buffer
@@ -110,7 +112,9 @@ sample of the block it was drained after) stands to the frame on the air.
   the receiver's decoder thread delivers it (up to a poll, 0.25 s, after the packet's symbols; the time marks share that
   grain). With `--ts-port` the stream goes to the port whole and nothing is read out of it: no MPE or ULE, so
   `datagrams` counts GSE alone, and `--pcap-port` in the same run exits 2 with `onair-rx: dvbs takes --ts-port or
-  --pcap-port, not both`. Without `--ts-port`, `dvbs` is as before: the stream is handed back to the receiver for MPE and
+  --pcap-port, not both`. On a DVB-S2 carrier without `--standard dvbs` the receiver itself still reads GSE out of the
+  frames to count `datagrams`, and writes them nowhere. Under `--drop`, input the read-ahead dropped counts in the time
+  marks, as in `t_sample`. Without `--ts-port`, `dvbs` is as before: the stream is handed back to the receiver for MPE and
   ULE.
 - **stdout, adsb:** one JSON object per decoded Mode S frame, flushed per line. A line carries only what its own frame
   established, as an SBS (BaseStation) line does, never a value remembered from an earlier frame. A member whose value

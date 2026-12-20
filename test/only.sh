@@ -24,7 +24,9 @@
 # the same bytes from runs on one CPU, through a pipe and from a writer at real time, a cut input, --drop, a --width wider
 # than the rate refused, and noise alone; the measured members of a locked line (MER, roll-off, code rate, offset, inversion,
 # DVB-S's Reed-Solomon counts); --standard dvbs locking on DVB-S and not on DVB-S2; and --ts-port: the transport stream
-# (DVB-S, and DVB-S2 carrying one) with its time marks, a gap mark where the lock was lost, and --pcap-port refused with it.
+# (DVB-S, and DVB-S2 carrying one) with its time marks, a gap mark where the lock was lost, a reader that connects after a
+# lost lock starting with a time mark, --drop's dropped input counted in the time marks and marked as a gap, and --pcap-port
+# refused with it.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 bin=${ONAIR_RX:-$here/onair-rx}
@@ -974,21 +976,34 @@ for e in gse ule; do
   rx "dvbs-$e-s1" --mode dvbs --rate 4000000 --standard dvbs
   dvbscheck "dvbs-$e-s1" 4000000 none || fail "dvbs --standard dvbs on a DVB-S2 carrier ($e)"
 done
-# --ts-port: the receiver's transport stream on the port, under ZetaSDR's handler-mpegts contract. tsport <tag> <format>
-# <want PID> <all | state> <onair-rx args...>: a reader connected before any input reads the port to its close, which comes when onair-rx
-# exits; the stream is whole 188-byte packets, a time mark (null PID, ZETATSMK, version 1, kind 1) first, the time marks'
-# sample counts never going down, a gap mark always followed by a time mark; the generator's PID among the packets; the
-# lines those of the run without the port (all: every member but datagrams; state: event, t_sample, locked, standard,
-# symbol_rate and modcod, for input whose relock the receiver decodes with its threads' timing, as 0.6.0 does), and no
-# datagram read out of the stream. Prints the marks; the stream in $d/<tag>.ts
+# --ts-port: the receiver's transport stream on the port, under ZetaSDR's handler-mpegts contract. The carriers are cs16
+# (onair-gen's --sigmf pair), each after 2 s of silence (zeros). Packets are queued only once the writer has taken a
+# reader, so a reader that connects ahead of the input waits, before any input is written, until the kernel's accept queue
+# of the port is empty (the listening socket's rx_queue in /proc/net/tcp): the writer has taken it. The silence covers the
+# moment between that and the writer marking itself connected: no packet exists before the carrier locks, at 2.5 s. (Not
+# /dev/urandom: after 2 s of full-scale random noise the receiver's search misses the carrier for some draws of it, about
+# one in ten, and the run never locks.)
+# tsport <tag> <want PID> <all | lost> <onair-rx args...>: a reader connected before any input reads the port to its
+# close, which comes when onair-rx exits; the stream is whole 188-byte packets, a time mark (null PID, ZETATSMK, version 1,
+# kind 1) first, the time marks' sample counts never going down, a gap mark always followed by a time mark; the
+# generator's PID among the packets; the lines those of the run without the port, $d/<tag>.jsonl (all: every member but
+# datagrams; lost: the same, up to the first line that says the lock was lost, since when the receiver relocks depends on
+# its threads' timing, as in 0.6.0), and no datagram read out of the stream. Prints the marks; the stream in
+# $d/<tag>.ts
 tsport() {
   python3 -I - "$bin" "$d" "$@" <<'EOF'
 import json, socket, subprocess, sys, threading, time
-binary, d, tag, fmt, want_pid, cmp, args = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5], 0), sys.argv[6], sys.argv[7:]
+binary, d, tag, want_pid, cmp, args = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4], 0), sys.argv[5], sys.argv[6:]
 iq = f"{d}/{tag}.iq"
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-p = subprocess.Popen([binary, "--format", fmt, *args, "--ts-port", str(port)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                     stderr=subprocess.PIPE)
+p = subprocess.Popen([binary, "--format", "cs16", *args, "--ts-port", str(port)], stdin=subprocess.PIPE,
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+def accepted(port):   # the listening socket on 127.0.0.1:port has nothing in its accept queue (its rx_queue)
+    for line in open("/proc/net/tcp").read().splitlines()[1:]:
+        f = line.split()
+        if f[1] == f"0100007F:{port:04X}" and f[3] == "0A":
+            return int(f[4].split(":")[1], 16) == 0
+    return False
 deadline = time.time() + 10
 while True:
     try:
@@ -996,7 +1011,11 @@ while True:
     except OSError:
         assert time.time() < deadline, "the reader did not connect"
         time.sleep(0.02)
-time.sleep(0.2)   # the writer takes the connection within 50 ms; only then are packets queued for it
+t_conn = time.monotonic()
+while not accepted(port):
+    assert time.time() < deadline, "the writer did not take the reader"
+    time.sleep(0.01)
+taken = time.monotonic() - t_conn
 got = []
 def read():
     buf = b""
@@ -1012,30 +1031,32 @@ data, closed = got[0]
 assert closed - ended < 1, f"the port closed {closed - ended:.2f} s after onair-rx exited"
 # the lines of the run without the port, but for datagrams: with the port nothing is read out of the transport stream (MPE,
 # ULE), so they count GSE alone, which these carriers do not have
-state = ("event", "t_sample", "locked", "standard", "symbol_rate", "modcod")
-keep = (lambda k: k != "datagrams") if cmp == "all" else (lambda k: k in state)
-members = lambda raw: [{k: v for k, v in json.loads(l).items() if keep(k)} for l in raw.splitlines()]
+def members(raw):
+    ls = [{k: v for k, v in json.loads(l).items() if k != "datagrams"} for l in raw.splitlines()]
+    if cmp == "lost":
+        lost = next(i for i, o in enumerate(ls) if not o["locked"] and any(x["locked"] for x in ls[:i]))
+        ls = ls[:lost + 1]
+    return ls
 assert members(out) == members(open(f"{d}/{tag}.jsonl", "rb").read()), "the lines differ from a run without the port"
 assert all(json.loads(l)["datagrams"] == 0 for l in out.splitlines()), "a datagram read out of the transport stream"
-assert data and len(data) % 188 == 0, f"{len(data)} bytes: not whole packets"
+assert data and len(data) % 188 == 0, \
+    f"{len(data)} bytes: not whole packets (port {port}, taken after {taken * 1000:.0f} ms; {err.decode(errors='replace').strip()})"
 pk = [data[i:i + 188] for i in range(0, len(data), 188)]
 assert all(x[0] == 0x47 for x in pk), "a packet without its sync byte"
 mark = lambda x: x[:3] == b"\x47\x1f\xff" and x[4:12] == b"ZETATSMK" and x[12] == 1
 assert mark(pk[0]) and pk[0][13] == 1, f"the first packet is not a time mark: {pk[0][:22].hex()}"
 assert all(x[22:] == b"\xff" * 166 for x in pk if mark(x)), "a mark not stuffed with 0xff"
 rate = float(args[args.index("--rate") + 1])
-last, gaps, times, since = None, [], 0, 0
+last, gaps, times = None, [], 0
 for i, x in enumerate(pk):
     if mark(x):
         v = int.from_bytes(x[14:22], "big")
         if x[13] == 1:
             assert last is None or v >= last, f"time mark {v} after {last}"
-            last, since, times = v, 0, times + 1
+            last, times = v, times + 1
         elif x[13] == 2:
             assert mark(pk[i + 1]) and pk[i + 1][13] == 1, "a gap mark not followed by a time mark"
             gaps.append(v)
-        continue
-    since += 1
 pids = {((x[1] & 0x1f) << 8) | x[2] for x in pk if not mark(x)}
 assert want_pid in pids, f"no packet on PID 0x{want_pid:04x}: {sorted(pids)}"
 n = sum(1 for x in pk if not mark(x))
@@ -1044,28 +1065,36 @@ print(f"ok: {tag} on the ts port: {n} transport packets, PID 0x{want_pid:04x} am
       f"({last / rate:.2f} s); {len(gaps)} gap mark(s){' ' + str(gaps) if gaps else ''}")
 EOF
 }
-tsport dvbs-mpe cf32 0x0fa0 all --mode dvbs --rate 4000000 || fail "dvbs (DVB-S) on the ts port"
-python3 -I - "$d/dvbs-mpe.ts" "$d/dvbs-mpe.jsonl" <<'EOF' || fail "dvbs (DVB-S) on the ts port"
+# the carriers as cs16 pairs, and the inputs: silence(2 s) carrier(4 s) for mpe and ule; silence carrier silence(3 s)
+# carrier for a lost lock; each also run without the port for its lines
+for e in mpe ule; do
+  "$gen" --mode dvbs --rate 4000000 --encap "$e" --sigmf "$d/dvbs-$e-pair" 2>/dev/null || fail "onair-gen --mode dvbs --encap $e --sigmf"
+done
+silence() { head -c $((4000000 * $1 * 4)) /dev/zero; }
+{ silence 2; cat "$d/dvbs-mpe-pair.sigmf-data"; } >"$d/dvbs-tsmpe.iq"
+{ silence 2; cat "$d/dvbs-ule-pair.sigmf-data"; } >"$d/dvbs-tsule.iq"
+{ silence 2; cat "$d/dvbs-mpe-pair.sigmf-data"; silence 3; cat "$d/dvbs-mpe-pair.sigmf-data"; } >"$d/dvbs-gap.iq"
+for t in tsmpe tsule gap; do
+  "$bin" --format cs16 --mode dvbs --rate 4000000 <"$d/dvbs-$t.iq" >"$d/dvbs-$t.jsonl" 2>"$d/dvbs-$t.err" ||
+    fail "dvbs-$t: $(tail -n 3 "$d/dvbs-$t.err")"
+done
+tsport dvbs-tsmpe 0x0fa0 all --mode dvbs --rate 4000000 || fail "dvbs (DVB-S) on the ts port"
+python3 -I - "$d/dvbs-tsmpe.ts" "$d/dvbs-tsmpe.jsonl" <<'EOF' || fail "dvbs (DVB-S) on the ts port"
 import json, sys
 data = open(sys.argv[1], "rb").read()
 pk = [data[i:i + 188] for i in range(0, len(data), 188)]
 assert not any(x[4:12] == b"ZETATSMK" and x[13] == 2 for x in pk), "a gap mark on a carrier that never loses lock"
 ts = [x for x in pk if x[4:12] != b"ZETATSMK"]
 last = json.loads(open(sys.argv[2]).read().splitlines()[-1])
-# every packet the Reed-Solomon decoder passed by the last line came out on the port (the end of input delivers more)
-assert len(ts) >= last["rs_clean"] + last["rs_corrected"], f"{len(ts)} packets, {last['rs_clean']} clean by the last line"
+# every packet the Reed-Solomon decoder passed by the last line came out on the port (the end of input delivers more), but
+# for those before the first group's inverted sync byte (0xB8): OnAir's S1 decoder counts them, but without the group's
+# start it cannot descramble them, so it never delivers them (dvbs_s1.cpp, haveGroup_): at most the 7 of one group
+assert len(ts) >= last["rs_clean"] + last["rs_corrected"] - 7, f"{len(ts)} packets, {last['rs_clean']} clean by the last line"
 print(f"ok: no gap mark on a steady carrier; {len(ts)} packets, the last line's rs_clean {last['rs_clean']}")
 EOF
-tsport dvbs-ule cf32 0x0123 all --mode dvbs --rate 4000000 || fail "dvbs (DVB-S2 carrying a transport stream) on the ts port"
-# a lost lock: the DVB-S carrier, 3 s of noise, the carrier again (cs16, from onair-gen's --sigmf pair): a gap mark of count 0
-# where it was lost, the next time mark after the noise
-"$gen" --mode dvbs --rate 4000000 --encap mpe --sigmf "$d/dvbs-gap-pair" 2>/dev/null || fail "onair-gen --mode dvbs --sigmf"
-head -c $((4000000 * 3 * 4)) /dev/urandom >"$d/dvbs-gap.noise"
-cat "$d/dvbs-gap-pair.sigmf-data" "$d/dvbs-gap.noise" "$d/dvbs-gap-pair.sigmf-data" >"$d/dvbs-gap.iq"
-rm -f "$d/dvbs-gap.noise" "$d"/dvbs-gap-pair.sigmf-*
-"$bin" --format cs16 --mode dvbs --rate 4000000 <"$d/dvbs-gap.iq" >"$d/dvbs-gap.jsonl" 2>"$d/dvbs-gap.err" ||
-  fail "dvbs on a lost lock: $(tail -n 3 "$d/dvbs-gap.err")"
-tsport dvbs-gap cs16 0x0fa0 state --mode dvbs --rate 4000000 >"$d/dvbs-gap.ok" || fail "dvbs on the ts port with a lost lock"
+tsport dvbs-tsule 0x0123 all --mode dvbs --rate 4000000 || fail "dvbs (DVB-S2 carrying a transport stream) on the ts port"
+# a lost lock: a gap mark of count 0 where it was lost, the next time mark in the second carrier
+tsport dvbs-gap 0x0fa0 lost --mode dvbs --rate 4000000 >"$d/dvbs-gap.ok" || fail "dvbs on the ts port with a lost lock"
 cat "$d/dvbs-gap.ok"
 python3 -I - "$d/dvbs-gap.ts" <<'EOF' || fail "dvbs on the ts port with a lost lock"
 import sys
@@ -1074,10 +1103,113 @@ pk = [data[i:i + 188] for i in range(0, len(data), 188)]
 gaps = [i for i, x in enumerate(pk) if x[4:12] == b"ZETATSMK" and x[13] == 2]
 assert len(gaps) == 1 and int.from_bytes(pk[gaps[0]][14:22], "big") == 0, f"gap marks at {gaps}"
 after = int.from_bytes(pk[gaps[0] + 1][14:22], "big")
-assert after >= 4 * 4000000 + 3 * 4000000, f"the time mark after the gap at sample {after}, before the second carrier"
+assert after >= (2 + 4 + 3) * 4000000, f"the time mark after the gap at sample {after}, before the second carrier"
 print(f"ok: one gap mark (count 0) where the lock was lost; the next time mark at {after / 4e6:.2f} s, in the second carrier")
 EOF
-rm -f "$d"/dvbs*.iq "$d"/dvbs*.ts
+# a reader that connects after the lock was lost (once the locked: false line is out) starts with a time mark: the lost lock
+# was no stream of its, so no gap mark comes before its first time mark
+python3 -I - "$bin" "$d/dvbs-gap.iq" <<'EOF' || fail "dvbs: a reader connecting after a lost lock"
+import json, socket, subprocess, sys, threading
+binary, iq = sys.argv[1:3]
+s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+p = subprocess.Popen([binary, "--format", "cs16", "--mode", "dvbs", "--rate", "4000000", "--ts-port", str(port)],
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+def write():
+    p.stdin.write(open(iq, "rb").read()); p.stdin.close()
+wt = threading.Thread(target=write); wt.start()
+seen, lost, c = False, None, None
+for raw in p.stdout:
+    o = json.loads(raw)
+    seen = seen or o["locked"]
+    if seen and not o["locked"] and c is None:
+        lost = o["t_sample"]
+        c = socket.create_connection(("127.0.0.1", port))
+buf = b""
+assert c is not None, "no locked: false line after a locked one"
+while (b := c.recv(65536)): buf += b
+wt.join(10); p.wait(60)
+assert p.returncode == 0, f"exit {p.returncode}"
+pk = [buf[i:i + 188] for i in range(0, len(buf), 188)]
+marks = [x for x in pk if x[4:12] == b"ZETATSMK"]
+assert pk and sum(1 for x in pk if x[4:12] != b"ZETATSMK") > 0, "no packet from the second carrier"
+assert marks[0][13] == 1, f"the first mark is of kind {marks[0][13]}, not a time mark"
+assert pk[0][4:12] == b"ZETATSMK" and pk[0][13] == 1, "the first packet is not a time mark"
+first = int.from_bytes(marks[0][14:22], "big")
+assert first > lost, f"the first time mark at {first}, before the lost lock's line at {lost}"
+print(f"ok: a reader connecting after the lost lock (the line at {lost / 4e6:.2f} s) starts with a time mark at {first / 4e6:.2f} s;"
+      f" {sum(1 for x in marks if x[13] == 2)} gap mark(s)")
+EOF
+# --drop: the read-ahead drops what the session has no time for. The stream's time marks keep counting the dropped input (as
+# t_sample does) and the hole is a gap mark. The writer gives the silence and the first 2 s of carrier at real time, the
+# next 3 s at once (most of it dropped: the read-ahead holds 0.25 s) and the last 3 s at half real time (the session keeps
+# up on a loaded host, and the receiver relocks, so packets come after the hole to carry its mark)
+{ silence 2; cat "$d/dvbs-mpe-pair.sigmf-data" "$d/dvbs-mpe-pair.sigmf-data"; } >"$d/dvbs-drop.iq"
+python3 -I - "$bin" "$d/dvbs-drop.iq" <<'EOF' || fail "dvbs --drop on the ts port"
+import re, socket, subprocess, sys, threading, time
+binary, iq = sys.argv[1:3]
+rate, chunk = 4000000, 16384 * 4
+data = open(iq, "rb").read()
+total = len(data) // 4
+s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+p = subprocess.Popen([binary, "--format", "cs16", "--mode", "dvbs", "--rate", str(rate), "--drop", "--ts-port", str(port)],
+                     stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+def accepted(port):   # the listening socket on 127.0.0.1:port has nothing in its accept queue (its rx_queue)
+    for line in open("/proc/net/tcp").read().splitlines()[1:]:
+        f = line.split()
+        if f[1] == f"0100007F:{port:04X}" and f[3] == "0A":
+            return int(f[4].split(":")[1], 16) == 0
+    return False
+deadline = time.time() + 10
+while True:
+    try:
+        c = socket.create_connection(("127.0.0.1", port)); break
+    except OSError:
+        assert time.time() < deadline, "the reader did not connect"
+        time.sleep(0.02)
+while not accepted(port):
+    assert time.time() < deadline, "the writer did not take the reader"
+    time.sleep(0.01)
+got = {}
+def read():
+    buf = b""
+    while (b := c.recv(65536)): buf += b
+    got["ts"] = buf
+ths = [threading.Thread(target=read), threading.Thread(target=lambda: got.__setitem__("err", p.stderr.read()))]
+for th in ths: th.start()
+burst_from, burst_to = 4 * rate * 4, 7 * rate * 4   # bytes: 4 s in (2 s of noise, 2 s of carrier) to 7 s
+t0 = time.monotonic()
+i = 0
+while i < len(data):
+    if burst_from <= i < burst_to:
+        p.stdin.write(data[i:burst_to]); p.stdin.flush()
+        t0 = time.monotonic()   # the rest at half real time from here
+        i = burst_to
+        continue
+    due = t0 + (i / 4) / rate if i < burst_from else t0 + 2 * ((i - burst_to) / 4) / rate
+    now = time.monotonic()
+    if now < due: time.sleep(due - now)
+    p.stdin.write(data[i:i + chunk]); p.stdin.flush()
+    i += chunk
+p.stdin.close()
+for th in ths: th.join(60)
+p.wait(60)
+err = got["err"].decode(errors="replace")
+assert p.returncode == 0, f"exit {p.returncode}: {err}"
+g = re.search(r"onair-rx: dvbs: (\d+) samples dropped", err)
+dropped = int(g.group(1)) if g else 0
+assert dropped >= rate, f"{dropped} samples dropped, not the burst's: {err}"
+buf = got["ts"]
+pk = [buf[i:i + 188] for i in range(0, len(buf), 188)]
+times = [int.from_bytes(x[14:22], "big") for x in pk if x[4:12] == b"ZETATSMK" and x[13] == 1]
+gaps = [i for i, x in enumerate(pk) if x[4:12] == b"ZETATSMK" and x[13] == 2]
+assert gaps, "no gap mark for the dropped input"
+assert all(pk[i + 1][4:12] == b"ZETATSMK" and pk[i + 1][13] == 1 for i in gaps), "a gap mark not followed by a time mark"
+# without the dropped input in the count the time marks would end at most at total - dropped
+assert total - dropped < times[-1] <= total, f"the last time mark at {times[-1]}, of {total} samples, {dropped} dropped"
+print(f"ok: dvbs --drop on the ts port: {dropped / rate:.2f} s of input dropped, {len(gaps)} gap mark(s), the last time mark "
+      f"at {times[-1] / rate:.2f} s of {total / rate:.2f} s (the dropped input counted)")
+EOF
+rm -f "$d"/dvbs*.iq "$d"/dvbs*.ts "$d"/dvbs-*-pair.sigmf-*
 
 # --- the polled path's read-ahead (src/poll.cpp, ReadAhead) is sized per mode. A mode whose session never waits (dvbt) keeps
 # its footprint from a file: its peak RSS within 64 MB of master 9843b13's build on the same run, 32480 kB (measured

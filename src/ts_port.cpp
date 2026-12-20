@@ -52,9 +52,11 @@ TsPort::~TsPort() {
     if (listener_ >= 0) close(listener_);
 }
 
+// A gap is the reader's: with no reader connected there is no stream to mark, and a reader that connects later starts with
+// a time mark (serve's anchor), not a gap
 void TsPort::gap() {
     std::lock_guard lock(mutex_);
-    gap_ = true;
+    if (connected_) gap_ = true;
 }
 
 void TsPort::packets(const uint8_t* data, size_t count, uint64_t sample) {
@@ -92,6 +94,7 @@ void TsPort::run() {
         connected_ = false;
         queue_.clear();
         drops_ = 0;
+        gap_ = false;
     }
 }
 

@@ -137,6 +137,12 @@ public:
         band_->run(x, n, cut_);
         rx_.feed(cut_.data(), cut_.size());
     }
+    // --drop: n samples the read-ahead dropped before the next block. They count as input (the stream's time marks stay on
+    // the input's sample count, as t_sample does), and the transport stream has a hole there
+    void gap(uint64_t n) override {
+        sample_ += n;
+        if (sendTransport_) transport_.gap();
+    }
     void poll(bool last, std::vector<Json>& lines) override {
         if (last && band_) {
             cut_.clear();
